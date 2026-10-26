@@ -9,14 +9,14 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font
 from openpyxl.utils import get_column_letter
 
-from CommonUtils import create_progress_window
-from ERPComparatorChangeList import (
+from BomUploadCommon import (
     HEADER_FILL,
     MISSING_ERP_FILL,
     MISSING_QTY_FILL,
     OUTPUT_HEADERS,
     OUTPUT_SHEET_NAME,
     BomUploadRow,
+    build_upload_rows,
     append_raw_material_placeholder,
     needs_inhouse_raw_material_placeholder,
     needs_raw_material_placeholder,
@@ -45,39 +45,7 @@ def build_pdm_bom_upload_rows(
     items: list[PdmBomItem],
     erp_parts: dict[str, dict[str, str]] | None = None,
 ) -> list[BomUploadRow]:
-    rows: list[BomUploadRow] = []
-
-    for item in items:
-        level = numeric_level(item)
-        path_parts = split_path(item.path)
-        if level is not None and level <= 0:
-            continue
-        if len(path_parts) < 2:
-            continue
-
-        child_part = str(item.part_number or path_parts[-1]).strip()
-        if not child_part:
-            continue
-
-        quantity = quantity_for_part(child_part, item.quantity)
-        child_lookup = normalize_part_lookup(child_part)
-        row = BomUploadRow(
-            parent_part=path_parts[-2],
-            child_part=child_part,
-            parent_qty=1,
-            quantity=quantity,
-            unit=unit_for_part(child_part),
-            needs_quantity=quantity == 0,
-            is_registered_in_erp=erp_parts is None or child_lookup in erp_parts,
-        )
-        rows.append(row)
-
-        if needs_raw_material_placeholder(child_part, erp_parts):
-            append_raw_material_placeholder(rows, row.parent_part)
-        if needs_inhouse_raw_material_placeholder(child_part, erp_parts):
-            append_raw_material_placeholder(rows, child_part)
-
-    return rows
+    return build_upload_rows(items, erp_parts)
 
 
 def write_bom_upload_file(output_file: str | Path, rows: list[BomUploadRow]) -> str:
@@ -255,6 +223,7 @@ def main() -> None:
         if not output_file:
             return
 
+        from CommonUtils import create_progress_window
         progress_win, update_progress = create_progress_window(root, "PDM BOM 업로드 시트 생성")
         try:
             row_count, missing_count, missing_erp_count, result_sheet_name = run(

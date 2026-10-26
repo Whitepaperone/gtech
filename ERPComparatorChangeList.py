@@ -29,7 +29,6 @@ from ChangeListParser import (
     row_level,
     select_change_list_sheet,
 )
-from CommonUtils import create_progress_window
 from ERPPartsDb import (
     DEFAULT_ERP_DB,
     load_erp_parts_from_db,
@@ -38,123 +37,31 @@ from ERPPartsDb import (
 )
 
 
-OUTPUT_SHEET_NAME = "BOM업로드"
-OUTPUT_HEADERS = ["모품목", "자품목", "PARENTQTY", "수량", "단위"]
-MISSING_QTY_FILL = PatternFill(fill_type="solid", fgColor="FF0000")
-MISSING_ERP_FILL = PatternFill(fill_type="solid", fgColor="FFC7CE")
-HEADER_FILL = PatternFill(fill_type="solid", fgColor="D9EAF7")
-RAW_MATERIAL_SUPPLIERS = {
-    "주식회사 차세대산업",
-    "(주)한국라디에터",
-    "㈜한국라디에터",
-}
-INHOUSE_RAW_MATERIAL_NAMES = {"PLATE", "TUBE"}
-INHOUSE_RAW_MATERIAL_PREFIXES = ("FIN",)
-FIXED_PART_VALUES = {
-    "NZ000030": (0.01, "ROLL"),
-    "NZ001274": (0.01, "ROLL"),
-}
-
-
-@dataclass
-class BomUploadRow:
-    parent_part: str
-    child_part: str
-    parent_qty: int
-    quantity: float
-    unit: str
-    needs_quantity: bool
-    is_registered_in_erp: bool = True
-    is_raw_material_placeholder: bool = False
-
-
-def split_path(path: str) -> list[str]:
-    return [part.strip() for part in str(path or "").split(">") if part.strip()]
-
-
-def numeric_level(item: ChangeListItem) -> int | None:
-    try:
-        return int(float(item.level))
-    except (TypeError, ValueError):
-        return None
-
-
-def unit_for_part(part_number: str) -> str:
-    normalized_part = normalize_part_lookup(part_number)
-    if normalized_part in FIXED_PART_VALUES:
-        return FIXED_PART_VALUES[normalized_part][1]
-    return "kg" if normalized_part.startswith("J") else "EA"
-
-
-def quantity_for_part(part_number: str, quantity: Any) -> float:
-    normalized_part = normalize_part_lookup(part_number)
-    if normalized_part in FIXED_PART_VALUES:
-        return FIXED_PART_VALUES[normalized_part][0]
-    return float(quantity or 0)
-
-
-def normalize_supplier_name(value: str) -> str:
-    return (
-        str(value or "")
-        .strip()
-        .replace(" ", "")
-        .replace("　", "")
-        .replace("㈜", "(주)")
-    )
-
-
-def needs_raw_material_placeholder(child_part: str, erp_parts: dict[str, dict[str, str]] | None) -> bool:
-    if not erp_parts:
-        return False
-
-    part_info = erp_parts.get(normalize_part_lookup(child_part))
-    if not part_info:
-        return False
-
-    category = str(part_info.get("category", "")).strip()
-    supplier = normalize_supplier_name(part_info.get("supplier", ""))
-    target_suppliers = {normalize_supplier_name(value) for value in RAW_MATERIAL_SUPPLIERS}
-    return category == "부품" and supplier in target_suppliers
-
-
-def normalize_item_name(value: str) -> str:
-    return str(value or "").strip().upper().replace(" ", "")
-
-
-def needs_inhouse_raw_material_placeholder(child_part: str, erp_parts: dict[str, dict[str, str]] | None) -> bool:
-    if not erp_parts:
-        return False
-
-    part_info = erp_parts.get(normalize_part_lookup(child_part))
-    if not part_info:
-        return False
-
-    item_name = normalize_item_name(part_info.get("name", ""))
-    return item_name in INHOUSE_RAW_MATERIAL_NAMES or item_name.startswith(INHOUSE_RAW_MATERIAL_PREFIXES)
-
-
-def append_raw_material_placeholder(rows: list[BomUploadRow], parent_part: str) -> None:
-    rows.append(
-        BomUploadRow(
-            parent_part=parent_part,
-            child_part="",
-            parent_qty=1,
-            quantity="",
-            unit="kg",
-            needs_quantity=True,
-            is_registered_in_erp=True,
-            is_raw_material_placeholder=True,
-        )
-    )
-
-
-def normalized_path_parts(path: str) -> tuple[str, ...]:
-    return tuple(normalize_part_lookup(part) for part in split_path(path) if normalize_part_lookup(part))
-
-
-def should_keep_changed_row(path_parts: tuple[str, ...], changed_paths: set[tuple[str, ...]]) -> bool:
-    parent_path = path_parts[:-1]
-    return path_parts in changed_paths or parent_path in changed_paths
+from BomUploadCommon import (
+    OUTPUT_SHEET_NAME,
+    OUTPUT_HEADERS,
+    MISSING_QTY_FILL,
+    MISSING_ERP_FILL,
+    HEADER_FILL,
+    RAW_MATERIAL_SUPPLIERS,
+    INHOUSE_RAW_MATERIAL_NAMES,
+    INHOUSE_RAW_MATERIAL_PREFIXES,
+    FIXED_PART_VALUES,
+    BomUploadRow,
+    build_upload_rows,
+    split_path,
+    numeric_level,
+    unit_for_part,
+    quantity_for_part,
+    normalize_supplier_name,
+    needs_raw_material_placeholder,
+    normalize_item_name,
+    needs_inhouse_raw_material_placeholder,
+    append_raw_material_placeholder,
+    normalized_path_parts,
+    should_keep_changed_row,
+    select_only_sheet
+)
 
 
 def collect_changed_paths(xlsx_path: str | Path, sheet_name: str | None = None) -> set[tuple[str, ...]]:
@@ -215,43 +122,10 @@ def build_bom_upload_rows(
     changed_paths: set[tuple[str, ...]],
     erp_parts: dict[str, dict[str, str]] | None = None,
 ) -> list[BomUploadRow]:
-    rows: list[BomUploadRow] = []
-
-    for item in items:
-        level = numeric_level(item)
-        path_parts = split_path(item.path)
-        if level is not None and level <= 0:
-            continue
-        if len(path_parts) < 2:
-            continue
-
-        child_part = str(item.part_number or path_parts[-1]).strip()
-        if not child_part:
-            continue
-
-        normalized_path = normalized_path_parts(item.path)
-        if level != 1 and not should_keep_changed_row(normalized_path, changed_paths):
-            continue
-
-        quantity = quantity_for_part(child_part, item.quantity)
-        child_lookup = normalize_part_lookup(child_part)
-        row = BomUploadRow(
-            parent_part=path_parts[-2],
-            child_part=child_part,
-            parent_qty=1,
-            quantity=quantity,
-            unit=unit_for_part(child_part),
-            needs_quantity=quantity == 0,
-            is_registered_in_erp=erp_parts is None or child_lookup in erp_parts,
-        )
-        rows.append(row)
-
-        if needs_raw_material_placeholder(child_part, erp_parts):
-            append_raw_material_placeholder(rows, row.parent_part)
-        if needs_inhouse_raw_material_placeholder(child_part, erp_parts):
-            append_raw_material_placeholder(rows, child_part)
-
-    return rows
+    return build_upload_rows(
+        items, erp_parts,
+        keep=lambda item, level: level == 1 or should_keep_changed_row(normalized_path_parts(item.path), changed_paths),
+    )
 
 
 def unique_sheet_name(workbook, base_name: str) -> str:
@@ -262,13 +136,6 @@ def unique_sheet_name(workbook, base_name: str) -> str:
     while f"{base_name}_{index}" in workbook.sheetnames:
         index += 1
     return f"{base_name}_{index}"
-
-
-def select_only_sheet(workbook, ws) -> None:
-    for sheet in workbook.worksheets:
-        sheet.sheet_view.tabSelected = False
-    ws.sheet_view.tabSelected = True
-    workbook.active = workbook.worksheets.index(ws)
 
 
 def write_bom_upload_sheet(input_file: str | Path, output_file: str | Path, rows: list[BomUploadRow]) -> str:
@@ -441,6 +308,7 @@ def main() -> None:
         if not output_file:
             return
 
+        from CommonUtils import create_progress_window
         progress_win, update_progress = create_progress_window(root, "BOM 업로드 시트 생성")
         try:
             row_count, missing_count, missing_erp_count, result_sheet_name = run(

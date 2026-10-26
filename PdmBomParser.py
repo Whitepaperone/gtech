@@ -11,7 +11,6 @@ from pathlib import Path
 from tkinter import filedialog
 from typing import Any
 
-from CommonUtils import select_excel_file
 
 try:
     from openpyxl import load_workbook
@@ -276,6 +275,7 @@ def choose_pdm_bom_file() -> str:
     root.withdraw()
     root.attributes("-topmost", True)
     try:
+        from CommonUtils import select_excel_file
         return select_excel_file("PDM BOM List 엑셀 파일 선택", parent=root)
     finally:
         root.destroy()

@@ -4,8 +4,14 @@ build/
 excel_watch/
 단일파일 버전/
 *.xlsx
+*.xls
+*.xlsm
 *.spec
 *.db
+*.db-wal
+*.db-shm
+*.db-journal
+*_MES_BOM_편집본.json
 *.fdb
 AppConstants.py
 app_config.json

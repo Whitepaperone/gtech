@@ -10,7 +10,6 @@ from pathlib import Path
 from tkinter import filedialog
 from typing import Any
 
-from CommonUtils import select_excel_file
 
 try:
     from openpyxl import load_workbook
@@ -442,6 +441,7 @@ def choose_change_list_file() -> str:
     root.withdraw()
     root.attributes("-topmost", True)
     try:
+        from CommonUtils import select_excel_file
         return select_excel_file("취탈리스트 엑셀 파일 선택", parent=root)
     finally:
         root.destroy()
