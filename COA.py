@@ -3,6 +3,7 @@ from tkinter import messagebox
 import tkinter as tk
 from tkinter import filedialog
 from pathlib import Path
+from datetime import date, datetime
 import pandas as pd
 from openpyxl.utils import column_index_from_string
 
@@ -505,12 +506,25 @@ def main():
         progress(96, "엑셀 저장 중...")
 
         with pd.ExcelWriter(save_file, engine="openpyxl") as writer:
-            compare_df.to_excel(writer, sheet_name="6주내_수주잔량_계획확인", index=False)
-            past_order_df.to_excel(writer, sheet_name="과거납기_미출고잔량", index=False)
-            future_order_df.to_excel(writer, sheet_name="6주이후_확인제외", index=False)
-            remain_plan_df.to_excel(writer, sheet_name="계획잔량_참고", index=False)
-            plan_df.to_excel(writer, sheet_name="추출된_생산계획", index=False)
-            order_df.to_excel(writer, sheet_name="추출된_수주잔량", index=False)
+            trailing_columns = ["수주품번", "비교품번", "품번매핑여부", "납기무관비교"]
+            for sheet_name, frame in [
+                ("6주내_수주잔량_계획확인", compare_df),
+                ("과거납기_미출고잔량", past_order_df),
+                ("6주이후_확인제외", future_order_df),
+                ("계획잔량_참고", remain_plan_df),
+                ("추출된_생산계획", plan_df),
+                ("추출된_수주잔량", order_df),
+            ]:
+                columns = [c for c in frame.columns if c not in trailing_columns]
+                columns += [c for c in trailing_columns if c in frame.columns]
+                frame.loc[:, columns].to_excel(writer, sheet_name=sheet_name, index=False)
+
+            # 날짜 계산용 값은 유지하고, 엑셀에서는 시간 없이 날짜만 표시한다.
+            for worksheet in writer.sheets.values():
+                for row in worksheet.iter_rows(min_row=2):
+                    for cell in row:
+                        if isinstance(cell.value, (date, datetime)) or cell.is_date:
+                            cell.number_format = "yyyy-mm-dd"
 
         progress(100, "완료")
         progress_win.destroy()
