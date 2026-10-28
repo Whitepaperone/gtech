@@ -8,16 +8,13 @@ from tkinter import filedialog, messagebox
 import pandas as pd
 from openpyxl import load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
-from openpyxl.utils import column_index_from_string, get_column_letter
+from openpyxl.utils import get_column_letter
 
 from AppConstants import STOCK_INVENTORY_COMPARATOR_CONFIG
 from CommonUtils import create_progress_window, normalize_part_no
 from ExtractPlan import extract_stock_by_part
 
 
-ADJUSTMENT_COLUMNS = STOCK_INVENTORY_COMPARATOR_CONFIG["adjustment_columns"]
-PART_COL_INDEX = column_index_from_string(str(ADJUSTMENT_COLUMNS["part_col"])) - 1
-LOT_COL_INDEX = column_index_from_string(str(ADJUSTMENT_COLUMNS["lot_col"])) - 1
 LOT_TYPE_HEADER = STOCK_INVENTORY_COMPARATOR_CONFIG["lot_type_header"]
 LOT_TYPE_VALUE = STOCK_INVENTORY_COMPARATOR_CONFIG["lot_type_value"]
 SYSTEM_QTY_HEADER = STOCK_INVENTORY_COMPARATOR_CONFIG.get("system_qty_header", "전산수량")
@@ -26,9 +23,9 @@ WIP_LOT_TYPE_VALUE = STOCK_INVENTORY_COMPARATOR_CONFIG.get("wip_lot_type_value",
 
 
 def _find_header(columns, expected):
-    expected_key = str(expected).replace(" ", "").replace("\n", "")
+    expected_key = "".join(str(expected).split())
     for column in columns:
-        key = str(column).strip().replace(" ", "").replace("\n", "")
+        key = "".join(str(column).split())
         if key == expected_key:
             return column
     raise RuntimeError(f"재고실사조정 파일에서 '{expected}' 열을 찾지 못했습니다.")
@@ -51,12 +48,8 @@ def _lot_date_text(value):
 def read_physical_inventory(adjustment_file, today=None):
     """재고, 불량, 재공 수량을 품번별로 분리해 집계한다."""
     frame = pd.read_excel(adjustment_file, engine="calamine")
-    if frame.shape[1] <= max(PART_COL_INDEX, LOT_COL_INDEX):
-        required_cols = ", ".join(
-            map(str, (ADJUSTMENT_COLUMNS["part_col"], ADJUSTMENT_COLUMNS["lot_col"]))
-        )
-        raise RuntimeError(f"재고실사조정 파일에 {required_cols}열이 모두 필요합니다.")
-
+    part_col = _find_header(frame.columns, "품번")
+    lot_col = _find_header(frame.columns, "로트번호")
     lot_type_col = _find_header(frame.columns, LOT_TYPE_HEADER)
     system_qty_col = _find_header(frame.columns, SYSTEM_QTY_HEADER)
     frame["LOT유형정리"] = frame[lot_type_col].astype(str).str.strip()
@@ -66,12 +59,12 @@ def read_physical_inventory(adjustment_file, today=None):
         )
     ].copy()
 
-    filtered["품번"] = filtered.iloc[:, PART_COL_INDEX].apply(normalize_part_no)
+    filtered["품번"] = filtered[part_col].apply(normalize_part_no)
     filtered["수량"] = pd.to_numeric(
         filtered[system_qty_col].astype(str).str.replace(",", "", regex=False),
         errors="coerce",
     ).fillna(0)
-    filtered["로트일자"] = filtered.iloc[:, LOT_COL_INDEX].apply(_lot_date_text)
+    filtered["로트일자"] = filtered[lot_col].apply(_lot_date_text)
     filtered = filtered[filtered["품번"] != ""].copy()
 
     today_text = pd.Timestamp(today or datetime.today()).strftime("%y%m%d")
