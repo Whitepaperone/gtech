@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><style>
+body{font:13px 'Malgun Gothic',sans-serif;width:325px;margin:16px;color:#223832}h1{font-size:17px;margin:0 0 8px}p{line-height:1.5;color:#586e63;overflow-wrap:anywhere}input{max-width:100%}button{width:100%;padding:10px;margin:5px 0;border:0;border-radius:6px;cursor:pointer;background:#225a47;color:white;font-weight:bold}button.secondary{background:#edf2ec;color:#225a47}#status{white-space:pre-wrap;color:#a35332}small{color:#64776f}
+</style></head><body>
+<h1>재공 엑셀 관리</h1>
+<p id="saved">저장된 재공을 확인하고 있습니다.</p>
+<input id="file" type="file" accept=".xlsx" aria-label="재고실사 엑셀 파일 선택">
+<button id="load">엑셀 읽기 / 갱신</button>
+<button id="clear" class="secondary">저장값 지우기</button>
+<p id="status" role="status"></p>
+<small>BOM기준재고현황 화면에서 ‘재공 열기’를 누르면 저장된 수량을 확인할 수 있습니다. 엑셀 원본이 변경되면 다시 읽어주세요.</small>
+<script src="vendor/exceljs.min.js"></script><script src="wip.js"></script><script src="popup_upload.js"></script>
+</body></html>

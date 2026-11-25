@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "MES 재공 함께 보기",
+  "version": "0.5.1",
+  "description": "재고실사 엑셀의 재공 수량을 BOM 화면에서 품번별로 확인합니다.",
+  "permissions": ["storage"],
+  "content_scripts": [{
+    "matches": ["https://ms.oliveware.co.kr/Rep/Rep1712*"],
+    "js": ["wip.js", "panel.js"],
+    "run_at": "document_idle"
+  }],
+  "action": {"default_title": "MES 재공 엑셀 관리", "default_popup": "popup.html"}
+}
