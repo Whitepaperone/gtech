@@ -1,5 +1,12 @@
 __pycache__/
 .local-python/
+
+# Local build artifacts and generated reports
+outputs/
+node_modules/
+attendance-app/src.zip
+dist/*.exe
+dist/*.txt
 build/
 excel_watch/
 단일파일 버전/
