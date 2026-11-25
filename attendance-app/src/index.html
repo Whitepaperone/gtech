@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>직원 근태 확인표</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main>
+    <header><span class="eyebrow">근태 관리</span><h1>직원 근태 확인표</h1><p>근태 원본을 선택하고, 확인할 기간과 작업반을 정한 뒤 엑셀로 저장하세요.</p></header>
+    <section aria-labelledby="source-title">
+      <h2 id="source-title">1. 근태 원본</h2>
+      <div class="file-row"><output id="source" class="file-path">선택한 파일이 없습니다.</output><button id="choose-source">파일 열기</button></div>
+      <p id="summary" class="muted">.xlsx 또는 .xlsm 파일을 사용할 수 있습니다.</p>
+    </section>
+    <section aria-labelledby="period-title">
+      <h2 id="period-title">2. 확인 기간</h2>
+      <div class="dates"><label>시작일<input id="start" type="date"></label><span>~</span><label>종료일<input id="end" type="date"></label></div>
+    </section>
+    <section aria-labelledby="teams-title">
+      <h2 id="teams-title">3. 작업반 <small>선택 사항</small></h2>
+      <div class="file-row"><output id="teams" class="file-path">직원별 시트로 출력합니다.</output><button id="choose-teams">설정 파일 선택</button></div>
+      <div class="hint-row"><p class="muted">설정 형식: 조립반:홍길동,김철수</p><button id="clear-teams" class="text-button">직원별로 출력</button></div>
+    </section>
+    <footer>
+      <p id="status" role="status" aria-live="polite">파일을 선택해주세요.</p>
+      <progress id="progress" max="100" value="0" aria-label="저장 진행률"></progress>
+      <button id="save" class="primary" disabled>엑셀로 저장</button>
+    </footer>
+  </main>
+  <script src="renderer.js"></script>
+</body>
+</html>

@@ -1,0 +1,49 @@
+{
+  "name": "attendance-app",
+  "version": "1.0.0",
+  "description": "직원 근태 확인표 - JavaScript 데스크톱 앱",
+  "author": "AttendanceApp",
+  "private": true,
+  "main": "src/main.js",
+  "scripts": {
+    "start": "node scripts/start.js",
+    "test": "node --test test/*.test.js",
+    "build": "electron-builder --win portable --x64",
+    "build:folder": "electron-builder --win --dir --x64",
+    "check": "node --check src/main.js && node --check src/core.js && node --check src/excel.js && node --check src/renderer.js"
+  },
+  "build": {
+    "appId": "local.attendance.review",
+    "productName": "AttendanceApp-JS",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "extraFiles": [
+      {
+        "from": "작업반설정.txt",
+        "to": "작업반설정.txt"
+      }
+    ],
+    "win": {
+      "target": [
+        "portable"
+      ],
+      "signAndEditExecutable": false
+    },
+    "portable": {
+      "artifactName": "AttendanceApp-JS-${version}.exe"
+    }
+  },
+  "dependencies": {
+    "exceljs": "4.4.0",
+    "jszip": "3.10.2"
+  },
+  "devDependencies": {
+    "electron": "45.3.3",
+    "electron-builder": "26.18.0"
+  }
+}
