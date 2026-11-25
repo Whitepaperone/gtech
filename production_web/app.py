@@ -1,0 +1,339 @@
+"""로컬 생산관리 시제품. 외부에 공개하지 않고 실행한다."""
+import base64
+import json
+import sys
+import tempfile
+import time
+from collections import defaultdict
+from contextlib import closing
+from datetime import date
+from pathlib import Path
+
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT.parent / '업무용_Python'))
+from common.WorkCalendar import connect, read_overrides
+from common.CommonUtils import normalize_kind
+from CoreFluxWorkOrder import read_orders, make_flux_totals, write_work_order
+from plan.ExtractPlan import load_calamine_worksheets, build_mes_date_columns, build_header_lookup, _extract_plan_sheet
+from common.LocalPaths import local_path
+from common.AppConstants import MES_SHEET_CONFIG, CONFIG, CONFIG_SOURCE, HEADER_DATE_ROW, HEADER_KIND_ROW, DATA_START_ROW
+from openpyxl.utils import get_column_letter, column_index_from_string
+from BOM.MES.MESBomLookup import read_lookup_db, search_parents, bom_tree
+from BOM.MES.MES import extract_plan_all, extract_mes, compare_work_orders
+import pandas as pd
+import actuals
+
+app = FastAPI(title='생산관리 작업실')
+app.mount('/static', StaticFiles(directory=ROOT / 'static'), name='static')
+
+
+@app.post('/api/comparisons')
+async def compare_upload(plan_file: UploadFile = File(...), mes_file: UploadFile = File(...), base_date: date = Form(...)):
+    uploads = []
+    for file in (plan_file, mes_file):
+        suffix = Path(file.filename or '').suffix.lower()
+        if suffix not in ('.xlsx', '.xlsm'):
+            raise HTTPException(400, '생산계획과 MES 작업지시는 xlsx 또는 xlsm 파일이어야 합니다.')
+        content = await file.read(30 * 1024 * 1024 + 1)
+        if len(content) > 30 * 1024 * 1024:
+            raise HTTPException(400, '각 파일은 30MB 이하여야 합니다.')
+        uploads.append((suffix, content))
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            plan_path = Path(tmp) / ('plan' + uploads[0][0])
+            mes_path = Path(tmp) / ('mes' + uploads[1][0])
+            plan_path.write_bytes(uploads[0][1]); mes_path.write_bytes(uploads[1][1])
+            plan = extract_plan_all(str(plan_path), use_calamine=True)
+            mes = extract_mes(str(mes_path))
+            if plan.empty:
+                raise ValueError('추출된 생산계획이 없습니다. 시트와 추출 설정을 확인하세요.')
+            result = compare_work_orders(plan, mes, today=base_date)
+        records = json.loads(result.to_json(orient='records', date_format='iso', force_ascii=False))
+        with closing(actuals.connect()) as db, db:
+            run = db.execute('INSERT INTO comparison_runs(plan_file,mes_file,base_date) VALUES (?,?,?)', (Path(plan_file.filename).name, Path(mes_file.filename).name, base_date.isoformat())).lastrowid
+            db.executemany('INSERT INTO comparison_items(run_id,payload) VALUES (?,?)', [(run, json.dumps(r, ensure_ascii=False)) for r in records])
+        return {'run_id': run, 'count': len(records)}
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(400, '비교할 수 없습니다. MES 파일의 Sheet 시트와 필수 열을 확인해 주세요.') from exc
+
+
+@app.get('/api/comparisons/latest')
+def comparison_latest():
+    with closing(actuals.connect()) as db:
+        run = db.execute('SELECT id,plan_file,mes_file,base_date,created_at FROM comparison_runs ORDER BY id DESC LIMIT 1').fetchone()
+        if not run:
+            raise HTTPException(404, '저장된 비교 결과가 없습니다.')
+        rows = db.execute('SELECT id,payload,status,note FROM comparison_items WHERE run_id=? ORDER BY id', (run[0],)).fetchall()
+    return {'run': {'id': run[0], 'plan_file': run[1], 'mes_file': run[2], 'base_date': run[3], 'created_at': run[4]},
+            'items': [{'id': row[0], 'data': json.loads(row[1]), 'status': row[2], 'note': row[3]} for row in rows]}
+
+
+class ComparisonStatus(BaseModel):
+    status: str
+    note: str = Field(default='', max_length=300)
+
+
+@app.put('/api/comparisons/items/{item_id}')
+def comparison_status(item_id: int, update: ComparisonStatus):
+    if update.status not in ('확인 전', '처리 완료', '보류'):
+        raise HTTPException(400, '처리 상태가 올바르지 않습니다.')
+    with closing(actuals.connect()) as db, db:
+        cur = db.execute('UPDATE comparison_items SET status=?,note=? WHERE id=?', (update.status, update.note.strip(), item_id))
+        if cur.rowcount != 1:
+            raise HTTPException(404, '비교 항목을 찾을 수 없습니다.')
+    return {'ok': True}
+
+
+@app.post('/api/actuals/preview')
+async def actuals_preview(file: UploadFile = File(...), scope_start: date = Form(...), scope_end: date = Form(...)):
+    if Path(file.filename or '').suffix.lower() not in ('.xlsx', '.xlsm'):
+        raise HTTPException(400, 'xlsx 또는 xlsm 파일을 선택하세요.')
+    content = await file.read(30 * 1024 * 1024 + 1)
+    if len(content) > 30 * 1024 * 1024:
+        raise HTTPException(400, '파일 크기는 30MB 이하여야 합니다.')
+    try:
+        rows = actuals.parse_actuals(content)
+        start, end = scope_start.isoformat(), scope_end.isoformat()
+        actuals.validate_scope(rows, start, end)
+        with closing(actuals.connect()) as db:
+            latest = actuals.latest_saved_day(db)
+            replaced = actuals.replacement_stats(db, start, end)
+            if not actuals.ALLOCATION_ENABLED and replaced['allocations']:
+                raise ValueError('이 기간에 기존 실적 배분 이력이 있어 자동 갱신을 중단했습니다. 기존 이력은 그대로 보존됩니다.')
+            changes = actuals.compare_scope(db, rows, start, end)
+            proposal = actuals.allocation_proposal(db, rows, start, end) if actuals.ALLOCATION_ENABLED else {'plan': None, 'allocations': [], 'unallocated': len(rows)}
+        return {'rows': rows, 'summary': actuals.summarize_actuals(rows), 'changes': changes, 'latest_saved_date': latest, 'proposal': proposal, 'file_hash': actuals.digest(content), 'scope_start': start, 'scope_end': end, 'replaced': replaced}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(400, '실적 엑셀을 읽지 못했습니다.') from exc
+
+
+@app.post('/api/actuals')
+async def actuals_save(file: UploadFile = File(...), file_hash: str = Form(...), plan_id: int = Form(0), allocations: str = Form(...), selected: str = Form(...), scope_start: date = Form(...), scope_end: date = Form(...), replaced: str = Form(...)):
+    if Path(file.filename or '').suffix.lower() not in ('.xlsx', '.xlsm'):
+        raise HTTPException(400, 'xlsx 또는 xlsm 파일을 선택하세요.')
+    content = await file.read(30 * 1024 * 1024 + 1)
+    if len(content) > 30 * 1024 * 1024:
+        raise HTTPException(400, '파일 크기는 30MB 이하여야 합니다.')
+    try:
+        if actuals.digest(content) != file_hash:
+            raise ValueError('미리보기 이후 파일이 변경되었습니다. 다시 확인하세요.')
+        accepted = json.loads(allocations)
+        selected_indices = json.loads(selected)
+        if not isinstance(accepted, list):
+            raise ValueError('배분안 형식이 올바르지 않습니다.')
+        return {'count': actuals.save(content, file.filename, plan_id or None, accepted, selected_indices, scope_start.isoformat(), scope_end.isoformat(), json.loads(replaced)), 'allocated': len(selected_indices)}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(400, '실적을 저장하지 못했습니다. 파일과 DB를 확인하세요.') from exc
+
+
+@app.get('/api/actuals')
+def actuals_list():
+    with closing(actuals.connect()) as db:
+        rows = db.execute("SELECT COALESCE(NULLIF(a.actual_date,''),i.actual_date), a.part, a.process, a.quantity, i.filename, a.source_row, a.workcenter, a.team, COALESCE((SELECT SUM(x.quantity) FROM actual_allocations x WHERE x.actual_id=a.id),0) FROM actuals a JOIN imports i ON i.id=a.import_id WHERE a.active=1 ORDER BY 1 DESC, a.id DESC LIMIT 1000").fetchall()
+    return [{'date': d, 'part': p, 'process': process, 'quantity': q, 'filename': f, 'row': row, 'workcenter': w, 'team': t, 'allocated': allocated, 'unallocated': max(0, q-allocated)} for d,p,process,q,f,row,w,t,allocated in rows]
+
+
+@app.get('/api/actuals/allocations')
+def actuals_allocations():
+    with closing(actuals.connect()) as db:
+        rows = db.execute("SELECT a.actual_date,a.part,a.source_row,x.plan_row,x.kind,x.target_date,x.quantity,v.id,v.filename FROM actual_allocations x JOIN actuals a ON a.id=x.actual_id JOIN plan_versions v ON v.id=x.plan_version_id WHERE a.active=1 ORDER BY x.id DESC LIMIT 1000").fetchall()
+    return [{'date': d, 'part': p, 'source_row': sr, 'plan_row': pr, 'kind': k, 'target_date': target, 'quantity': q, 'version': v, 'filename': f} for d,p,sr,pr,k,target,q,v,f in rows]
+
+
+@app.get('/api/actuals/summary')
+def actuals_summary():
+    with closing(actuals.connect()) as db:
+        rows = db.execute('SELECT actual_date,part,process,workcenter,SUM(quantity),COUNT(*) FROM actuals WHERE active=1 GROUP BY actual_date,part,process,workcenter ORDER BY actual_date DESC,part LIMIT 1000').fetchall()
+    return [{'date': d, 'part': p, 'process': process, 'workcenter': w, 'quantity': q, 'count': count} for d,p,process,w,q,count in rows]
+
+
+@app.get('/api/actuals/latest-date')
+def actuals_latest_date():
+    with closing(actuals.connect()) as db:
+        return {'date': actuals.latest_saved_day(db)}
+
+SHARED_DB_DIR = local_path("web_database_dir")
+_db_config = CONFIG.get('web_databases', {})
+MES_DB_PATH = Path(_db_config.get('mes', str(SHARED_DB_DIR / 'mes_bom.db')))
+ERP_DB_PATH = Path(_db_config.get('erp', str(SHARED_DB_DIR / 'erp_parts.db')))
+
+
+def bom_db():
+    path = MES_DB_PATH
+    if not path.is_file():
+        raise HTTPException(404, f'공유 MES BOM DB에 접근할 수 없습니다. 네트워크와 경로를 확인하세요: {path}')
+    try:
+        return read_lookup_db(path, include_saved=True)
+    except Exception as exc:
+        raise HTTPException(500, 'MES BOM DB를 읽지 못했습니다. 파일과 접근 권한을 확인하세요.') from exc
+
+
+@app.get('/api/bom/search')
+def bom_search(q: str = ''):
+    query = q.strip()
+    if not query:
+        raise HTTPException(400, '검색할 품번을 입력하세요.')
+    if len(query) > 100:
+        raise HTTPException(400, '품번은 100자 이하로 입력하세요.')
+    parts = search_parents(bom_db(), query)
+    return {'parts': parts[:100], 'total': len(parts)}
+
+
+@app.get('/api/bom/tree')
+def bom_view(part: str = ''):
+    part = part.strip()
+    if not part or len(part) > 100:
+        raise HTTPException(400, '조회할 품번을 선택하세요.')
+    db = bom_db()
+    if part not in {row['parent_code'] for row in db.get('bom', [])}:
+        raise HTTPException(404, '선택한 품번의 BOM을 찾지 못했습니다.')
+    return {'part': part, 'tree': bom_tree(db, part), 'source': str(MES_DB_PATH)}
+
+
+@app.post('/api/core-plan')
+async def core_plan(file: UploadFile = File(...), save: bool = Form(False), plan_kind: str = Form('CORE')):
+    suffix = Path(file.filename or '').suffix.lower()
+    if suffix not in ('.xlsx', '.xlsm'):
+        raise HTTPException(400, 'xlsx 또는 xlsm 파일을 선택해 주세요.')
+    contents = await file.read(30 * 1024 * 1024 + 1)
+    if len(contents) > 30 * 1024 * 1024:
+        raise HTTPException(400, '파일 크기는 30MB 이하여야 합니다.')
+    names = {'CORE': 'CORE공정(실적)', 'TANK': 'TANK공정(실적)', '완성': '완성공정(실적)'}
+    if plan_kind not in names:
+        raise HTTPException(400, '지원하지 않는 공정입니다.')
+    view_config = CONFIG.get('core_plan_view', {}) if plan_kind == 'CORE' else CONFIG.get('production_plan_views', {}).get(plan_kind, {})
+    sheet = view_config.get('sheet_name', names[plan_kind])
+    try:
+        started = time.perf_counter()
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / ('plan' + suffix)
+            source.write_bytes(contents)
+            sheets = load_calamine_worksheets(str(source), [sheet])
+            loaded = time.perf_counter()
+            if sheet not in sheets:
+                raise ValueError(f"'{sheet}' 시트를 찾을 수 없습니다.")
+            ws = sheets[sheet]
+            dates = [column for column in build_mes_date_columns(ws)
+                     if normalize_kind(ws.cell(HEADER_KIND_ROW, column['col']).value) in ('계획', '실적', '미달')]
+            if not any(column['kind'] == '계획' for column in dates):
+                raise ValueError('계획 날짜 열을 찾지 못했습니다.')
+            date_keys = [(column['date'], column['kind']) for column in dates]
+            if len(date_keys) != len(set(date_keys)):
+                raise ValueError('같은 날짜와 구분의 열이 중복되어 있습니다. 원본을 확인해 주세요.')
+            overrides = view_config.get('part_columns', {})
+            frame = _extract_plan_sheet(ws, mode='mes', config=MES_SHEET_CONFIG.get(sheet, {'default_process': plan_kind}), date_columns=dates, column_overrides=overrides)
+            columns = build_header_lookup(ws)
+            for key, value in overrides.items():
+                columns[key] = int(value) if str(value).strip().isdigit() else column_index_from_string(str(value).strip().upper())
+            extracted = time.perf_counter()
+        rows = {}
+        for record in frame.to_dict('records'):
+            key = int(record['원본행'])
+            row = rows.setdefault(key, {'source_row': key, 'model': record['모델'], 'part': record['품번'],
+                                       'core': record['CORE품번'], 'tank': record['TANK품번'], 'finish': record['완성품번'],
+                                       'customer': record['고객사품번'], 'process': record['공정인쇄'], 'values': {'계획': {}, '실적': {}, '미달': {}}})
+            day = record['날짜'].strftime('%Y-%m-%d')
+            row['values'][record['구분']][day] = record['수량']
+        result = {'sheet': sheet, 'plan_kind': plan_kind, 'dates': {kind: sorted({d['date'].strftime('%Y-%m-%d') for d in dates if d['kind'] == kind}) for kind in ('계획', '실적', '미달')},
+                'rows': list(rows.values()), 'load_seconds': round(loaded - started, 2),
+                'extract_seconds': round(extracted - loaded, 2),
+                'settings': {'source': CONFIG_SOURCE or '기본값 (설정 파일 없음)', 'header_date_row': HEADER_DATE_ROW,
+                             'header_kind_row': HEADER_KIND_ROW, 'data_start_row': DATA_START_ROW,
+                             'columns': {key: get_column_letter(columns[key]) if columns.get(key) else None for key in ('core_part_col', 'tank_part_col', 'finish_part_col')},
+                             'overrides': list(overrides)}}
+        if save:
+            version_id = actuals.save_plan(file.filename, actuals.digest(contents), result)
+            result['version'] = {'id': version_id, 'filename': Path(file.filename).name}
+        return result
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(400, f'{plan_kind} 계획을 읽지 못했습니다. 파일과 시트 형식을 확인해 주세요.') from exc
+
+
+@app.get('/api/core-plan/latest')
+def core_plan_latest(plan_kind: str = 'CORE'):
+    if plan_kind not in ('CORE', 'TANK', '완성'):
+        raise HTTPException(400, '지원하지 않는 공정입니다.')
+    result = actuals.latest_plan(plan_kind)
+    if result is None:
+        raise HTTPException(404, f'저장된 {plan_kind} 계획이 없습니다.')
+    return result
+
+
+@app.get('/')
+def index():
+    return FileResponse(ROOT / 'static' / 'index.html')
+
+
+class CalendarUpdate(BaseModel):
+    dates: list[date] = Field(min_length=1, max_length=366)
+    working: bool
+    note: str = Field(default='', max_length=100)
+
+
+@app.get('/api/calendar')
+def calendar_list():
+    with closing(connect()) as db:
+        rows = db.execute('SELECT day, working, note FROM calendar ORDER BY day').fetchall()
+    return [{'date': day, 'working': bool(working), 'note': note} for day, working, note in rows]
+
+
+@app.put('/api/calendar')
+def calendar_update(update: CalendarUpdate):
+    with closing(connect()) as db, db:
+        db.executemany('INSERT OR REPLACE INTO calendar(day,working,note) VALUES (?,?,?)',
+                       [(d.isoformat(), int(update.working), update.note.strip()) for d in set(update.dates)])
+    return {'count': len(set(update.dates))}
+
+
+@app.delete('/api/calendar/{day}')
+def calendar_delete(day: date):
+    with closing(connect()) as db, db:
+        db.execute('DELETE FROM calendar WHERE day=?', (day.isoformat(),))
+    return {'ok': True}
+
+
+@app.post('/api/work-orders')
+async def work_orders(file: UploadFile = File(...), prefix: str = Form('FL-')):
+    if Path(file.filename or '').suffix.lower() not in ('.xlsx', '.xlsm'):
+        raise HTTPException(400, 'xlsx 또는 xlsm 파일을 선택해 주세요.')
+    contents = await file.read(30 * 1024 * 1024 + 1)
+    if len(contents) > 30 * 1024 * 1024:
+        raise HTTPException(400, '파일 크기는 30MB 이하여야 합니다.')
+    try:
+        with closing(connect()) as db:
+            overrides = read_overrides(db)
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / ('input' + Path(file.filename).suffix.lower())
+            output = Path(tmp) / 'output.xlsx'
+            source.write_bytes(contents)
+            totals, summary = read_orders(source)
+            flux = make_flux_totals(totals, overrides, prefix)
+            combined = defaultdict(float, totals)
+            for key, quantity in flux.items():
+                if key in totals:
+                    raise ValueError(f'기존 작지와 도포 작지의 품번·작업반·날짜가 중복됩니다: {key}')
+                combined[key] += quantity
+            write_work_order(output, combined)
+            data = output.read_bytes()
+        rows = [{'part': part, 'team': team, 'date': day.isoformat(), 'quantity': quantity,
+                 'kind': '도포' if (part, team, day) in flux else '기존'}
+                for (part, team, day), quantity in sorted(combined.items(), key=lambda item: (item[0][2], item[0][1], item[0][0]))]
+        return {'matched': summary['matched_rows'], 'skipped': summary['skipped'],
+                'rows': rows, 'workbook': base64.b64encode(data).decode('ascii')}
+    except (ValueError, KeyError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(400, '엑셀 파일을 읽거나 변환하지 못했습니다. 파일 형식을 확인해 주세요.') from exc

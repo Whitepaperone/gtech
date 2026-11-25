@@ -1,0 +1,173 @@
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+document.querySelector('.nav[data-page="calendar"]').insertAdjacentHTML('beforebegin','<button class="nav" data-page="actuals">▥ <span>생산실적 보관</span></button>');
+document.querySelector('.nav[data-page="calendar"]').insertAdjacentHTML('beforebegin','<button class="nav" data-page="compare">⇄ <span>작업지시 비교</span></button>');
+document.querySelector('main footer').insertAdjacentHTML('beforebegin',`<section id="compare" class="page" hidden><div class="intro"><span class="eyebrow">WORK ORDER REVIEW</span><h2>생산계획과 MES 작지 비교</h2><p>두 파일을 비교해 검토 항목과 처리 상태를 기록합니다.</p></div><article class="card"><div class="plan-filters"><div class="field"><label>생산계획 엑셀</label><input id="compare-plan" type="file" accept=".xlsx,.xlsm"></div><div class="field"><label>MES 작업지시 엑셀</label><input id="compare-mes" type="file" accept=".xlsx,.xlsm"></div><div class="field"><label>미달 기준일</label><input id="compare-date" type="date"></div></div><button id="compare-run" class="primary compact">비교하고 결과 저장</button> <button id="compare-latest" class="secondary">최근 비교 불러오기</button><p id="compare-message" class="message" aria-live="polite"></p><p>MES 파일의 Sheet 시트와 필수 열을 사용합니다. 종료 작지와 CORE부품은 기존 규칙대로 제외합니다. 날짜 변경·삭제 확정은 담당자가 MES에서 직접 확인하세요.</p></article><article id="compare-results" class="card results" hidden><h3>비교 결과</h3><p id="compare-info"></p><div class="plan-filters"><div class="field"><label>품번 검색</label><input id="compare-search"></div><div class="field"><label>판정</label><select id="compare-filter"><option value="issues">불일치·확인 필요</option><option value="all">전체</option></select></div><div class="field"><label>처리 상태</label><select id="compare-status-filter"><option value="all">전체</option><option>확인 전</option><option>처리 완료</option><option>보류</option></select></div></div><p id="compare-count"></p><div class="table-wrap"><table><thead><tr><th>날짜</th><th>품번</th><th>공정</th><th>계획</th><th>작지</th><th>MES실적</th><th>판정</th><th>상세</th><th>처리 상태</th><th>메모</th><th></th></tr></thead><tbody id="compare-body"></tbody></table></div></article></section>`);
+document.querySelector('#compare-results thead th:nth-child(7)').insertAdjacentHTML('beforebegin','<th>검토 후보</th>');
+document.querySelector('#actual-file').closest('.field').insertAdjacentHTML('beforebegin','<p id="actual-latest"></p>');
+document.querySelectorAll('.nav').forEach(button=>button.addEventListener('click',()=>{
+  document.querySelectorAll('.nav').forEach(b=>b.classList.toggle('active',b===button));
+  document.querySelectorAll('.page').forEach(p=>p.hidden=p.id!==button.dataset.page);
+  if(button.dataset.page==='calendar') loadCalendar();
+  if(button.dataset.page==='actuals') loadActuals();
+}));
+$('#file').addEventListener('change',e=>{$('#filename').textContent=e.target.files[0]?.name || '엑셀 파일 선택';$('#results').hidden=true});
+let workbook=null;
+$('#generate').addEventListener('click',async()=>{
+  const file=$('#file').files[0], msg=$('#order-message');
+  if(!file){msg.textContent='먼저 구매발주 엑셀 파일을 선택하세요.';return}
+  const form=new FormData();form.append('file',file);form.append('prefix',$('#prefix').value);
+  const button=$('#generate');button.disabled=true;msg.textContent='파일을 처리하고 있습니다…';$('#results').hidden=true;workbook=null;
+  try{const response=await fetch('/api/work-orders',{method:'POST',body:form});const data=await response.json();if(!response.ok)throw Error(data.detail || '변환하지 못했습니다.');
+    workbook=data.workbook;const skipped=Object.entries(data.skipped).map(([k,v])=>`${k} ${v}행`).join(', ');
+    $('#summary').textContent=`반영 ${data.matched}행 · 결과 ${data.rows.length}건`+(skipped?` · 제외: ${skipped}`:'');
+    $('#result-body').innerHTML=data.rows.map(r=>`<tr><td>${esc(r.kind)}</td><td>${esc(r.part)}</td><td>${esc(r.team)}</td><td>${esc(r.date)}</td><td>${esc(r.quantity)}</td></tr>`).join('');
+    $('#results').hidden=false;msg.textContent='';
+  }catch(e){msg.textContent=e.message}finally{button.disabled=false}
+});
+$('#download').addEventListener('click',()=>{if(!workbook)return;const bytes=Uint8Array.from(atob(workbook),c=>c.charCodeAt(0));const url=URL.createObjectURL(new Blob([bytes],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));const a=document.createElement('a');a.href=url;a.download='CORE_work_orders.xlsx';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)});
+const chosen=new Set();
+function showChosen(){const box=$('#chosen');box.innerHTML=chosen.size?[...chosen].sort().map(d=>`<button type="button" data-date="${esc(d)}">${esc(d)} ×</button>`).join(''):'<small>선택한 날짜가 없습니다.</small>'}
+$('#chosen').addEventListener('click',e=>{if(e.target.dataset.date){chosen.delete(e.target.dataset.date);showChosen()}});
+$('#add-date').addEventListener('click',()=>{if($('#calendar-date').value){chosen.add($('#calendar-date').value);showChosen()}});
+async function loadCalendar(){try{const res=await fetch('/api/calendar');if(!res.ok)throw Error('달력을 불러오지 못했습니다.');const rows=await res.json();$('#count').textContent=`${rows.length}건`;$('#calendar-body').innerHTML=rows.length?rows.map(r=>`<tr><td>${esc(r.date)}</td><td>${r.working?'근무일':'휴일'}</td><td>${esc(r.note || '—')}</td><td><button data-date="${esc(r.date)}">삭제</button></td></tr>`).join(''):'<tr><td colspan="4">등록된 예외가 없습니다.</td></tr>'}catch(e){$('#calendar-message').textContent=e.message}}
+$('#save-calendar').addEventListener('click',async()=>{const msg=$('#calendar-message');if(!chosen.size){msg.textContent='날짜를 하나 이상 추가하세요.';return}try{const res=await fetch('/api/calendar',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({dates:[...chosen],working:$('#kind').value==='working',note:$('#note').value})});if(!res.ok)throw Error('저장하지 못했습니다.');const data=await res.json();chosen.clear();showChosen();msg.textContent=`${data.count}개 날짜를 저장했습니다.`;await loadCalendar()}catch(e){msg.textContent=e.message}});
+$('#calendar-body').addEventListener('click',async e=>{const day=e.target.dataset.date;if(!day||!confirm(`${day} 예외를 삭제하시겠어요? 기본 근무일 규칙이 적용됩니다.`))return;try{const res=await fetch(`/api/calendar/${day}`,{method:'DELETE'});if(!res.ok)throw Error('삭제하지 못했습니다.');await loadCalendar()}catch(e){$('#calendar-message').textContent=e.message}});
+
+let planData=null;
+document.querySelector('.nav[data-page="core-plan"] span').textContent='생산계획 조회';
+$('#core-plan h2').textContent='생산계획 조회';
+$('#core-plan .intro p').textContent='생산계획 파일에서 선택한 공정의 계획·실적·미달을 읽어옵니다. 원본 파일은 수정하지 않습니다.';
+$('#plan-results h3').textContent='공정별 생산계획';
+$('#plan-file').closest('.plan-input').insertAdjacentHTML('beforebegin','<div class="field"><label for="plan-sheet">생산계획 시트</label><select id="plan-sheet"><option value="CORE">CORE</option><option value="TANK">TANK</option><option value="완성">완성</option></select></div>');
+$('#plan-sheet').addEventListener('change',()=>{$('#plan-save').disabled=true;$('#plan-results').hidden=true;planData=null});
+$('#plan-load').insertAdjacentHTML('afterend',' <button id="plan-save" class="secondary" disabled>이 계획을 DB에 저장</button> <button id="plan-latest" class="secondary">저장된 계획 불러오기</button>');
+$('#plan-file').addEventListener('change',()=>{$('#plan-save').disabled=true});
+$('#plan-search').closest('.field').insertAdjacentHTML('afterend', '<div class="field"><label for="plan-kind">조회 구분</label><select id="plan-kind"><option value="계획">계획</option><option value="실적">실적</option><option value="미달">미달</option></select></div>');
+function renderPlan(){
+  if(!planData)return;
+  const query=$('#plan-search').value.trim().toLowerCase(), from=$('#plan-from').value, to=$('#plan-to').value, kind=$('#plan-kind').value;
+  if(from && to && from>to){$('#plan-count').textContent='시작일이 종료일보다 늦습니다.';$('#plan-head').innerHTML='';$('#plan-body').innerHTML='';return}
+  const dates=planData.dates[kind].filter(d=>(!from||d>=from)&&(!to||d<=to));
+  const rows=planData.rows.filter(r=>[r.core,r.tank,r.finish,r.model,r.customer,r.process].some(v=>String(v||'').toLowerCase().includes(query)) && dates.some(d=>Object.hasOwn(r.values[kind],d)));
+  $('#plan-head').innerHTML=`<tr><th>원본 행</th><th>모델</th><th>CORE품번</th><th>TANK품번</th><th>완성품번</th><th>고객사 품번</th><th>공정</th>${dates.map(d=>`<th>${esc(d)}</th>`).join('')}</tr>`;
+  const partButton = part => part ? `<button type="button" class="bom-link" data-part="${esc(part)}" title="이 품번의 BOM 조회">${esc(part)}</button>` : '—';
+  $('#plan-body').innerHTML=rows.map(r=>`<tr><td>${esc(r.source_row)}</td><td>${esc(r.model)}</td><td>${partButton(r.core)}</td><td>${partButton(r.tank)}</td><td>${partButton(r.finish)}</td><td>${esc(r.customer)}</td><td>${esc(r.process)}</td>${dates.map(d=>`<td>${Object.hasOwn(r.values[kind],d)?esc(r.values[kind][d]):'—'}</td>`).join('')}</tr>`).join('');
+  $('#plan-count').textContent=`${kind} · ${rows.length}행 · ${dates.length}일 표시${dates.length ? '' : ' (해당 구분의 날짜 열이 없습니다)'}`;
+}
+['plan-search','plan-from','plan-to','plan-kind'].forEach(id=>document.getElementById(id).addEventListener('input',renderPlan));
+$('#plan-load').addEventListener('click',async()=>{
+  const file=$('#plan-file').files[0], msg=$('#plan-message'), button=$('#plan-load');
+  if(!file){msg.textContent='생산계획 파일을 선택하세요.';return}
+  button.disabled=true;msg.textContent=`${$('#plan-sheet').value} 시트를 읽고 있습니다…`;$('#plan-results').hidden=true;planData=null;
+  try{const form=new FormData();form.append('file',file);form.append('plan_kind',$('#plan-sheet').value);const res=await fetch('/api/core-plan',{method:'POST',body:form});const data=await res.json();if(!res.ok)throw Error(data.detail||'계획을 불러오지 못했습니다.');
+    planData=data;$('#plan-search').value='';$('#plan-from').value='';$('#plan-to').value='';$('#plan-kind').value='계획';$('#plan-summary').textContent=`${data.sheet} · 읽기 ${data.load_seconds}초 · 추출 ${data.extract_seconds}초 · 품번을 누르면 BOM을 조회합니다.`;
+    const s=data.settings, c=s.columns, label=k=>`${c[k]||'미발견'}${s.overrides.includes(k)?' (설정)':' (자동)'}`;
+    $('#plan-settings').textContent=`설정: ${s.source} | 날짜 헤더 ${s.header_date_row}행 · 구분 ${s.header_kind_row}행 · 데이터 ${s.data_start_row}행부터 | CORE ${label('core_part_col')} · TANK ${label('tank_part_col')} · 완성 ${label('finish_part_col')}`;
+    renderPlan();$('#plan-results').hidden=false;$('#plan-save').disabled=false;msg.textContent='미리보기입니다. 기준 계획으로 사용하려면 DB에 저장하세요.';
+  }catch(e){msg.textContent=e.message}finally{button.disabled=false}
+});
+$('#plan-save').addEventListener('click',async()=>{
+  const file=$('#plan-file').files[0],msg=$('#plan-message');if(!file)return;
+  const form=new FormData();form.append('file',file);form.append('save','true');form.append('plan_kind',$('#plan-sheet').value);$('#plan-save').disabled=true;msg.textContent='계획을 DB에 저장하고 있습니다…';
+  try{const res=await fetch('/api/core-plan',{method:'POST',body:form}),data=await res.json();if(!res.ok)throw Error(data.detail||'저장하지 못했습니다.');planData=data;renderPlan();msg.textContent=`계획 버전 ${data.version.id} 저장 완료 · ${data.version.filename}`}
+  catch(e){msg.textContent=e.message;$('#plan-save').disabled=false}
+});
+$('#plan-latest').addEventListener('click',async()=>{
+  const msg=$('#plan-message');try{const res=await fetch(`/api/core-plan/latest?plan_kind=${encodeURIComponent($('#plan-sheet').value)}`),data=await res.json();if(!res.ok)throw Error(data.detail||'계획을 불러오지 못했습니다.');
+    planData=data;$('#plan-search').value='';$('#plan-from').value='';$('#plan-to').value='';$('#plan-kind').value='계획';$('#plan-summary').textContent=`DB 기준 계획 ${data.version.filename} · 버전 ${data.version.id} · 품번을 누르면 BOM을 조회합니다.`;
+    const s=data.settings,c=s.columns,label=k=>`${c[k]||'미발견'}${s.overrides.includes(k)?' (설정)':' (자동)'}`;
+    $('#plan-settings').textContent=`설정: ${s.source} | 날짜 헤더 ${s.header_date_row}행 · 구분 ${s.header_kind_row}행 · 데이터 ${s.data_start_row}행부터 | CORE ${label('core_part_col')} · TANK ${label('tank_part_col')} · 완성 ${label('finish_part_col')}`;
+    renderPlan();$('#plan-results').hidden=false;$('#plan-save').disabled=true;msg.textContent='저장된 최신 계획을 불러왔습니다.';
+  }catch(e){msg.textContent=e.message}
+});
+
+let bomParts=[];
+$('#bom-form').addEventListener('submit',async e=>{
+  e.preventDefault();const query=$('#bom-query').value.trim(), msg=$('#bom-message');
+  $('#bom-results').hidden=true;$('#bom-search-results').innerHTML='';bomParts=[];
+  if(!query){msg.textContent='검색할 품번을 입력하세요.';return}
+  msg.textContent='BOM 품번을 검색하고 있습니다…';
+  try{const response=await fetch(`/api/bom/search?q=${encodeURIComponent(query)}`), data=await response.json();if(!response.ok)throw Error(data.detail||'검색하지 못했습니다.');
+    bomParts=data.parts;$('#bom-search-results').innerHTML=data.parts.map((part,i)=>`<button type="button" data-index="${i}">${esc(part)} <span>→</span></button>`).join('');
+    msg.textContent=data.total?`${data.total}개 검색됨${data.total>100?' · 상위 100개 표시':''}. 품번을 선택하세요.`:'일치하는 BOM 모품번이 없습니다.';
+  }catch(err){msg.textContent=err.message}
+});
+async function showBom(part){
+  const msg=$('#bom-message');if(!part)return;
+  msg.textContent='BOM 구성을 불러오고 있습니다…';$('#bom-results').hidden=true;
+  try{const res=await fetch(`/api/bom/tree?part=${encodeURIComponent(part)}`),data=await res.json();if(!res.ok)throw Error(data.detail||'조회하지 못했습니다.');
+    const rows=[];function walk(nodes,depth){for(const node of nodes){rows.push(`<tr><td style="padding-left:${Math.min(depth,20)*18+9}px">${depth?'↳ ':''}${esc(node.part)}</td><td>${esc(node.quantity)}</td><td>${esc(node.route)}</td><td>${esc(node.issue)}</td><td>${esc(node.note)}</td></tr>`);walk(node.children||[],depth+1)}}walk(data.tree,0);
+    $('#bom-title').textContent=data.part;$('#bom-source').textContent=`조회 DB: ${data.source}`;$('#bom-body').innerHTML=rows.join('')||'<tr><td colspan="5">구성 부품이 없습니다.</td></tr>';$('#bom-results').hidden=false;msg.textContent='';
+  }catch(err){msg.textContent=err.message}
+}
+$('#bom-search-results').addEventListener('click',e=>{
+  const button=e.target.closest('button[data-index]');if(!button)return;
+  showBom(bomParts[Number(button.dataset.index)]);
+});
+$('#plan-body').addEventListener('click',e=>{
+  const button=e.target.closest('button[data-part]');if(!button)return;
+  const part=button.dataset.part;
+  document.querySelector('.nav[data-page="bom"]').click();
+  $('#bom-query').value=part;
+  $('#bom-search-results').innerHTML='';
+  showBom(part);
+});
+
+async function loadActuals(){
+  try{const [response, latestResponse]=await Promise.all([fetch('/api/actuals'),fetch('/api/actuals/latest-date')]);if(!response.ok||!latestResponse.ok)throw Error('저장된 실적을 불러오지 못했습니다.');const rows=await response.json(), latest=await latestResponse.json();
+    $('#actual-latest').textContent=latest.date?`마지막 저장 생산일: ${latest.date} · 재조회한 기간도 갱신할 수 있습니다.`:'아직 저장된 실적이 없습니다.';
+    $('#actual-title').textContent='저장된 실적 (최근 1,000건)';
+    $('#actual-body').innerHTML=rows.map(r=>`<tr><td>${esc(r.date)}</td><td>${esc(r.part)}</td><td>${esc(r.process)} · ${esc(r.workcenter)} · ${esc(r.team)}</td><td>${esc(r.quantity)}</td><td>${esc(r.filename)} · ${esc(r.row)}행</td></tr>`).join('')||'<tr><td colspan="5">저장된 실적이 없습니다.</td></tr>';
+    const summaryResponse=await fetch('/api/actuals/summary');if(!summaryResponse.ok)throw Error('집계 실적을 불러오지 못했습니다.');
+    const summaryRows=await summaryResponse.json();$('#actual-summary-info').textContent='현재 저장된 집계 · 최근 최대 1,000건';
+    $('#actual-summary-body').innerHTML=summaryRows.map(r=>`<tr><td>${esc(r.date)}</td><td>${esc(r.part)}</td><td>${esc(r.process)}</td><td>${esc(r.workcenter)}</td><td>${esc(r.quantity)}</td><td>${esc(r.count)}</td><td>저장됨</td></tr>`).join('')||'<tr><td colspan="7">저장된 실적이 없습니다.</td></tr>';$('#actual-summary-panel').hidden=false;
+  }catch(e){$('#actual-message').textContent=e.message}
+}
+$('#actual-title').closest('article').insertAdjacentHTML('afterend','<article class="card results" id="actual-summary-panel" hidden><h3>생산일·품번별 정리</h3><p id="actual-summary-info"></p><p>같은 생산일·품번·공정·작업장끼리 합산합니다. 기존 정리 코드의 제외 대상은 표시만 하며 원본을 보존합니다.</p><div class="table-wrap"><table><thead><tr><th>생산일</th><th>품번</th><th>공정</th><th>작업장</th><th>합계</th><th>원본 행 수</th><th>정리 기준</th></tr></thead><tbody id="actual-summary-body"></tbody></table></div></article><article class="card results" id="allocation-panel" hidden><h3>CORE조립 배분 추천</h3><p id="allocation-info"></p><p>동일 CORE 품번을 미달 우선, 이후 생산일 전후 2일의 가까운 계획 순으로 추천합니다. 확인 후 제외할 항목의 체크를 해제하세요.</p><div class="table-wrap"><table><thead><tr><th>적용</th><th>실적 원본 행</th><th>생산일</th><th>CORE품번</th><th>완성품번</th><th>계획 원본 행</th><th>기준</th><th>기준일</th><th>수량</th></tr></thead><tbody id="allocation-body"></tbody></table></div><p>미달은 생산일 이전 또는 당일의 가장 최근 값을 사용합니다. 계획 시트에 이미 포함된 실적과 실제 미달을 꼭 비교하세요. 다른 작업장은 배분하지 않습니다.</p></article>');
+$('#allocation-panel').insertAdjacentHTML('afterend','<article class="card results"><h3>확정된 배분 내역 (최근 1,000건)</h3><div class="table-wrap"><table><thead><tr><th>생산일</th><th>품번</th><th>실적 행</th><th>계획 행</th><th>기준</th><th>기준일</th><th>수량</th><th>계획 버전</th></tr></thead><tbody id="allocation-history-body"></tbody></table></div></article>');
+$('#allocation-history-body').closest('article').hidden=true;
+$('#actuals .guide').hidden=true;
+$('#actual-summary-panel').insertAdjacentHTML('afterend','<article class="card results" id="actual-changes-panel" hidden><h3>기존 실적과 변경 비교</h3><p>지정한 조회 기간 전체를 새 파일로 갱신합니다. 새 파일에 없는 기존 항목은 현재 실적에서 제외됩니다.</p><div class="table-wrap"><table><thead><tr><th>생산일</th><th>품번</th><th>공정</th><th>작업장</th><th>기존</th><th>새 파일</th><th>증감</th></tr></thead><tbody id="actual-changes-body"></tbody></table></div></article>');
+$('#actual-file').closest('.field').insertAdjacentHTML('afterend','<div class="field"><label for="actual-start">MES 조회 시작일</label><input type="date" id="actual-start"></div><div class="field"><label for="actual-end">MES 조회 종료일</label><input type="date" id="actual-end"><small>MES에서 실적 파일을 내려받을 때 선택한 전체 조회 기간을 입력하세요.</small></div>');
+let actualPreview=null;
+$('#actual-date').closest('.field').hidden=true;
+['actual-file','actual-start','actual-end'].forEach(id=>document.getElementById(id).addEventListener('change',()=>{$('#actual-save').disabled=true;actualPreview=null;$('#allocation-panel').hidden=true;$('#actual-summary-panel').hidden=true;$('#actual-changes-panel').hidden=true}));
+$('#actual-preview').addEventListener('click',async()=>{
+  const file=$('#actual-file').files[0], start=$('#actual-start').value, end=$('#actual-end').value, msg=$('#actual-message');$('#actual-save').disabled=true;
+  if(!file||!start||!end){msg.textContent='생산실적현황 파일과 MES 조회 시작일·종료일을 입력하세요.';return}
+  const form=new FormData();form.append('file',file);form.append('scope_start',start);form.append('scope_end',end);msg.textContent='파일과 기존 실적을 비교하고 있습니다…';
+  try{const response=await fetch('/api/actuals/preview',{method:'POST',body:form});const data=await response.json();if(!response.ok)throw Error(data.detail||'실적을 읽지 못했습니다.');
+    $('#actual-title').textContent=`저장 전 미리보기 · ${data.rows.length}행`;
+    $('#actual-body').innerHTML=data.rows.map(r=>`<tr><td>${esc(r.date)}</td><td>${esc(r.part)}</td><td>${esc(r.process)} · ${esc(r.workcenter)} · ${esc(r.team)}</td><td>${esc(r.quantity)}</td><td>${esc(file.name)} · ${esc(r.row)}행</td></tr>`).join('');
+    $('#actual-summary-info').textContent=`원본 ${data.rows.length}행 → ${data.summary.length}건`;
+    $('#actual-summary-body').innerHTML=data.summary.map(r=>`<tr><td>${esc(r.date)}</td><td>${esc(r.part)}</td><td>${esc(r.process)}</td><td>${esc(r.workcenter)}</td><td>${esc(r.quantity)}</td><td>${r.source_rows.length}</td><td>${r.excluded?'기존 코드 제외 대상':'포함'}</td></tr>`).join('');
+    $('#actual-summary-panel').hidden=false;
+    $('#actual-changes-body').innerHTML=data.changes.map(r=>`<tr><td>${esc(r.date)}</td><td>${esc(r.part)}</td><td>${esc(r.process)}</td><td>${esc(r.workcenter)}</td><td>${esc(r.before)}</td><td>${esc(r.after)}</td><td>${esc(r.difference)}</td></tr>`).join('')||'<tr><td colspan="7">수량 차이가 없습니다.</td></tr>';
+    $('#actual-changes-panel').hidden=false;
+    actualPreview=data;
+    $('#actual-save').disabled=false;msg.textContent=`조회 기간 ${data.scope_start} ~ ${data.scope_end} · 기존 실적 ${data.replaced.rows}행이 새 파일 기준으로 대체됩니다. 결과를 확인하세요.`;
+  }catch(e){msg.textContent=e.message}
+});
+$('#actual-save').addEventListener('click',async()=>{
+  const file=$('#actual-file').files[0],msg=$('#actual-message');if(!file||!actualPreview)return;
+  if(!confirm(`${actualPreview.scope_start} ~ ${actualPreview.scope_end} 기간의 기존 실적 ${actualPreview.replaced.rows}행을 새 파일로 대체하고, 실적 ${actualPreview.rows.length}행을 저장할까요?`))return;
+  const form=new FormData();form.append('file',file);form.append('file_hash',actualPreview.file_hash);form.append('plan_id','0');form.append('allocations','[]');form.append('selected','[]');form.append('scope_start',actualPreview.scope_start);form.append('scope_end',actualPreview.scope_end);form.append('replaced',JSON.stringify(actualPreview.replaced));$('#actual-save').disabled=true;
+  try{const response=await fetch('/api/actuals',{method:'POST',body:form});const data=await response.json();if(!response.ok)throw Error(data.detail||'저장하지 못했습니다.');actualPreview=null;$('#actual-changes-panel').hidden=true;await loadActuals();msg.textContent=`실적 ${data.count}행을 저장했습니다.`}
+  catch(e){msg.textContent=e.message}
+});
+
+let comparisonData=null;
+const todayLocal=new Date();$('#compare-date').value=`${todayLocal.getFullYear()}-${String(todayLocal.getMonth()+1).padStart(2,'0')}-${String(todayLocal.getDate()).padStart(2,'0')}`;
+function comparisonRender(){
+  if(!comparisonData)return;
+  const query=$('#compare-search').value.trim().toUpperCase(), filter=$('#compare-filter').value, status=$('#compare-status-filter').value;
+  const list=comparisonData.items.filter(item=>String(item.data['품번']||'').toUpperCase().includes(query) && (filter==='all'||!String(item.data['판정']||'').startsWith('작업지시일치')) && (status==='all'||item.status===status));
+  $('#compare-count').textContent=`${list.length}건 검색 · 처음 300건 표시`;
+  $('#compare-body').innerHTML=list.slice(0,300).map(item=>{const r=item.data;let candidate='확인';const judgment=String(r['판정']||'');if(Number(r['MES실적수량'])>0&&!judgment.startsWith('작업지시일치'))candidate='실적 있어 수동 확인';else if(judgment==='작업지시없음')candidate='신규 검토';else if(['작업지시부족','작업지시과다'].includes(judgment))candidate='수량 변경 검토';else if(['작업지시잔존','해당날짜_계획없는데작업지시있음'].includes(judgment))candidate='날짜·삭제 검토';else if(judgment.startsWith('작업지시일치'))candidate='일치';return `<tr data-item="${item.id}"><td>${esc(String(r['날짜']||'').slice(0,10))}</td><td>${esc(r['품번'])}</td><td>${esc(r['공정'])}</td><td>${esc(r['계획수량'])}</td><td>${esc(r['작업지시수량'])}</td><td>${esc(r['MES실적수량'])}</td><td>${esc(candidate)}</td><td>${esc(r['판정'])}</td><td>${esc(r['상세'])}</td><td><select class="compare-item-status">${['확인 전','처리 완료','보류'].map(s=>`<option ${s===item.status?'selected':''}>${esc(s)}</option>`).join('')}</select></td><td><input class="compare-item-note" maxlength="300" value="${esc(item.note)}"></td><td><button class="secondary compare-item-save">저장</button></td></tr>`}).join('')||'<tr><td colspan="12">표시할 항목이 없습니다.</td></tr>';
+}
+async function comparisonLoad(){const res=await fetch('/api/comparisons/latest'),data=await res.json();if(!res.ok)throw Error(data.detail||'결과를 불러오지 못했습니다.');comparisonData=data;$('#compare-info').textContent=`비교 ${data.run.id} · 기준일 ${data.run.base_date} · 계획 ${data.run.plan_file} · MES ${data.run.mes_file}`;$('#compare-results').hidden=false;comparisonRender()}
+$('#compare-latest').addEventListener('click',async()=>{try{await comparisonLoad();$('#compare-message').textContent='';}catch(e){$('#compare-message').textContent=e.message}});
+['compare-search','compare-filter','compare-status-filter'].forEach(id=>document.getElementById(id).addEventListener('input',comparisonRender));
+$('#compare-run').addEventListener('click',async()=>{const plan=$('#compare-plan').files[0],mes=$('#compare-mes').files[0],day=$('#compare-date').value,msg=$('#compare-message'),button=$('#compare-run');if(!plan||!mes||!day){msg.textContent='두 엑셀 파일과 미달 기준일을 선택하세요.';return}const form=new FormData();form.append('plan_file',plan);form.append('mes_file',mes);form.append('base_date',day);button.disabled=true;msg.textContent='파일을 읽고 비교하고 있습니다…';try{const res=await fetch('/api/comparisons',{method:'POST',body:form}),data=await res.json();if(!res.ok)throw Error(data.detail||'비교하지 못했습니다.');await comparisonLoad();msg.textContent=`비교 ${data.count}건을 저장했습니다.`}catch(e){msg.textContent=e.message}finally{button.disabled=false}});
+$('#compare-body').addEventListener('click',async e=>{const button=e.target.closest('.compare-item-save');if(!button)return;const tr=button.closest('tr'),id=Number(tr.dataset.item),status=tr.querySelector('.compare-item-status').value,note=tr.querySelector('.compare-item-note').value;button.disabled=true;try{const res=await fetch(`/api/comparisons/items/${id}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({status,note})});if(!res.ok)throw Error('처리 상태를 저장하지 못했습니다.');const item=comparisonData.items.find(x=>x.id===id);item.status=status;item.note=note;$('#compare-message').textContent='처리 상태를 저장했습니다.';comparisonRender()}catch(err){$('#compare-message').textContent=err.message}finally{button.disabled=false}});
