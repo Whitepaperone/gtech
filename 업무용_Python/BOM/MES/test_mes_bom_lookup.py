@@ -21,7 +21,7 @@ from MESBomLookup import bom_tree, search_parents, read_lookup_db, lookup_tables
 
 class LookupTests(unittest.TestCase):
     def test_unc_readonly_uri_has_no_authority_and_keeps_escaping(self):
-        uri = readonly_uri(PureWindowsPath(r'[REDACTED_PATH]'))
+        uri = readonly_uri(PureWindowsPath(r'\\example-server\share\BOM #1.db'))
         parsed = urlsplit(uri)
         self.assertEqual(parsed.netloc, '')
         self.assertTrue(parsed.path.startswith('//example-server/'))

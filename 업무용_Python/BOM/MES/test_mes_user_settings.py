@@ -20,7 +20,7 @@ class SettingsTests(unittest.TestCase):
         registry.REG_SZ = 1
         registry.SetValueEx.side_effect = lambda key, name, reserved, kind, value: values.update({name: (value, kind)})
         registry.QueryValueEx.side_effect = lambda key, name: values[name]
-        mes = r'[REDACTED_PATH]'
+        mes = r'\\example-server\share\MES\mes_bom.db'
         erp = r'D:\기준정보\erp_parts.db'
         with patch.object(settings, 'winreg', registry):
             self.assertTrue(settings.save_db_path('MES_DB', mes))
