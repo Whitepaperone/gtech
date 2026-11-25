@@ -1,6 +1,16 @@
 # -*- coding: utf-8 -*-
 """출고 변경 API 데이터를 기존 출고·폐기 엑셀에 추가한다."""
 
+import sys as _local_sys
+from pathlib import Path as _LocalPath
+_local_sys.path.append(str(_LocalPath(__file__).resolve().parent.parent / ".local-python"))
+
+
+import sys as _shared_sys
+from pathlib import Path as _SharedPath
+_shared_sys.path.insert(0, str(_SharedPath(__file__).resolve().parent.parent))
+
+
 from copy import copy
 from datetime import date, datetime, timedelta
 import getpass
@@ -13,8 +23,8 @@ from openpyxl import load_workbook
 from openpyxl.formula.translate import Translator
 from openpyxl.styles import PatternFill, Side
 
-from ApiClient import acknowledge_shipment_changes, fetch_shipment_changes
-from CommonUtils import create_progress_window, normalize_part_no, normalize_process_token
+from common.ApiClient import acknowledge_shipment_changes, fetch_shipment_changes
+from common.CommonUtils import create_progress_window, normalize_part_no, normalize_process_token
 
 
 TARGET_SHEET = "출고, 폐기"
@@ -61,10 +71,7 @@ CHANGE_FILLS = {
 PRESALE_COLOR = "FCE4D6"  # Excel: 주황, 강조 6, 80% 더 밝게
 PRESALE_FILL = PatternFill("solid", fgColor=PRESALE_COLOR)
 EXCLUDED_UNIT_CATEGORIES = {"소모품", "상품", "제관품", "기타", "부재료"}
-DEFAULT_MAPPING_FILE = Path(
-    r"[REDACTED_PATH]"
-    r"\프로그램\4. 품번매핑.xlsx"
-)
+DEFAULT_MAPPING_FILE = local_path("mapping_file")
 
 
 def find_header_row(
@@ -213,12 +220,7 @@ def _comparable(value) -> str:
 
 
 def _is_presale(record: dict) -> bool:
-    price = record.get("UNITPRICE")
-    try:
-        zero_price = price not in (None, "") and float(price) == 0
-    except (TypeError, ValueError):
-        zero_price = False
-    return "선매출" in str(record.get("REMARK") or "") or zero_price
+    return "선매출" in str(record.get("REMARK") or "")
 
 
 def _write_excel_values(ws, first_row, batch_values, header_columns, progress=None):
@@ -262,6 +264,7 @@ def _verify_excel_values(ws, first_row, batch_values, header_columns):
 
 AUDIT_SHEET = "출고변경내역"
 AUDIT_HEADERS = ["변경ID", "감지시각", "변경유형", "날짜", "출고번호", "품번", "이전합계", "현재합계", "증감", "기존행표시"]
+AUDIT_HEADERS += ["변경항목", "이전단가(수량)", "현재단가(수량)"]
 
 
 def _expand_new_groups(records):
@@ -292,14 +295,21 @@ def _audit_values(record, matched):
     return [record.get("CHANGE_ID"), record.get("DETECTED_AT"), record.get("CHANGE_TYPE"),
             str(record.get("DDAY") or "")[:10], record.get("SALESCODE"), record.get("ITEMCODE"),
             old, new, float(new or 0) - float(old or 0),
-            f"{matched}행 표시" if matched else "기존 행 없음 (내역 기록)"]
+            f"{matched}행 표시" if matched else "기존 행 없음 (내역 기록)",
+            ", ".join({"QTY": "수량", "UNITPRICE": "단가"}.get(field, field)
+                      for field in record.get("CHANGED_FIELDS", [])),
+            _price_profile_text(record.get("OLD_PRICE_PROFILE", [])),
+            _price_profile_text(record.get("NEW_PRICE_PROFILE", []))]
+
+
+def _price_profile_text(profile):
+    return ", ".join(f"{item['UNITPRICE']} ({item['QTY']})" for item in profile)
 
 
 def _audit_openpyxl(workbook, records, counts):
     ws = workbook[AUDIT_SHEET] if AUDIT_SHEET in workbook.sheetnames else workbook.create_sheet(AUDIT_SHEET)
-    if ws.cell(1, 1).value != AUDIT_HEADERS[0]:
-        for column, header in enumerate(AUDIT_HEADERS, 1):
-            ws.cell(1, column, header)
+    for column, header in enumerate(AUDIT_HEADERS, 1):
+        ws.cell(1, column, header)
     known = {ws.cell(row, 1).value for row in range(2, ws.max_row + 1)}
     for record, count in zip(records, counts):
         if record.get("CHANGE_ID") and record["CHANGE_ID"] in known:
@@ -308,7 +318,7 @@ def _audit_openpyxl(workbook, records, counts):
         known.add(record.get("CHANGE_ID"))
     ws.freeze_panes = "A2"
     ws.auto_filter.ref = ws.dimensions
-    for column in "ABCDEFGHIJ":
+    for column in "ABCDEFGHIJKLM":
         ws.column_dimensions[column].width = 22 if column != "A" else 68
 
 
@@ -329,7 +339,7 @@ def _audit_com(workbook, records, counts):
         ws.Range(ws.Cells(last, 1), ws.Cells(last, len(AUDIT_HEADERS))).Value = (tuple(_audit_values(record, count)),)
         known.add(change_id)
     ws.Columns("A:A").ColumnWidth = 68
-    ws.Columns("B:J").ColumnWidth = 22
+    ws.Columns("B:M").ColumnWidth = 22
 
 
 def find_existing_change_row(

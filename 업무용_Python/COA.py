@@ -1,3 +1,8 @@
+
+import sys as _shared_sys
+from pathlib import Path as _SharedPath
+_shared_sys.path.insert(0, str(_SharedPath(__file__).resolve().parent / "plan"))
+
 # -*- coding: utf-8 -*-
 from tkinter import messagebox
 import tkinter as tk
@@ -7,20 +12,21 @@ from datetime import date, datetime
 import pandas as pd
 from openpyxl.utils import column_index_from_string
 
-from ApiClient import fetch_orders
-from AppConstants import (
+from common.ApiClient import fetch_orders
+from common.LocalPaths import local_path
+from common.AppConstants import (
     COA_EXCLUDE_CUSTOMERS,
     DATA_START_ROW,
     FINISH_PLAN_SHEET_NAMES,
     PLAN_SHEET_CONFIG,
 )
-from CommonUtils import (
+from common.CommonUtils import (
     create_progress_window,
     normalize_part_no,
     normalize_process_token,
     select_excel_save_file,
 )
-from ExtractPlan import (
+from plan.ExtractPlan import (
     extract_finish_plan_sheet as extract_finish_plan_sheet_from_module,
     extract_today_shortage_sheet,
     load_calamine_worksheets,
@@ -32,10 +38,7 @@ from ExtractPlan import (
 # =========================
 SHEET_NAME = FINISH_PLAN_SHEET_NAMES
 EXCLUDE_CUSTOMERS = COA_EXCLUDE_CUSTOMERS
-DEFAULT_MAPPING_FILE = Path(
-    r"[REDACTED_PATH]"
-    r"\프로그램\4. 품번매핑.xlsx"
-)
+DEFAULT_MAPPING_FILE = local_path("mapping_file")
 
 
 def is_due_date_ignored_order(row) -> bool:
@@ -505,17 +508,26 @@ def main():
 
         progress(96, "엑셀 저장 중...")
 
+        # 과거 납기도 6주 내 수주와 함께 표시한다. 재고 배분 결과는 그대로 유지한다.
+        combined_order_df = pd.concat([past_order_df, compare_df], ignore_index=True)
+        combined_order_df = combined_order_df.sort_values(
+            ["비교품번", "납기", "수주번호"], kind="stable"
+        )
+
         with pd.ExcelWriter(save_file, engine="openpyxl") as writer:
             trailing_columns = ["수주품번", "비교품번", "품번매핑여부", "납기무관비교"]
+            excluded_columns = {"오늘날짜", "계획시작일", "확인종료일"}
             for sheet_name, frame in [
-                ("6주내_수주잔량_계획확인", compare_df),
-                ("과거납기_미출고잔량", past_order_df),
+                ("6주내_수주잔량_계획확인", combined_order_df),
                 ("6주이후_확인제외", future_order_df),
                 ("계획잔량_참고", remain_plan_df),
                 ("추출된_생산계획", plan_df),
                 ("추출된_수주잔량", order_df),
             ]:
-                columns = [c for c in frame.columns if c not in trailing_columns]
+                columns = [
+                    c for c in frame.columns
+                    if c not in trailing_columns and c not in excluded_columns
+                ]
                 columns += [c for c in trailing_columns if c in frame.columns]
                 frame.loc[:, columns].to_excel(writer, sheet_name=sheet_name, index=False)
 

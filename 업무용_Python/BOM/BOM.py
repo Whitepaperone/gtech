@@ -1,10 +1,24 @@
+
+# 이 프로그램과 공통 모듈의 위치를 함께 검색합니다.
+import sys as _path_sys
+from pathlib import Path as _Path
+_base = _Path(__file__).resolve().parents[1]
+for _folder in (_base, _base / 'BOM', _base / 'BOM' / 'ERP', _base / 'BOM' / 'MES', _base / 'DB', _base / '.local-python'):
+    if str(_folder) not in _path_sys.path:
+        _path_sys.path.append(str(_folder))
+
 import pandas as pd
+import re
+import sqlite3
+from pathlib import Path
 from openpyxl import load_workbook
 from openpyxl.styles import Font, PatternFill, Alignment
 from tkinter import Tk, filedialog, messagebox
 from datetime import datetime
-from CommonUtils import create_progress_window
-from AppConstants import BOM_CONFIG
+from common.CommonUtils import create_progress_window
+from common.LocalPaths import local_path
+from common.AppConstants import BOM_CONFIG
+from SupplierDb import load_suppliers
 
 # =========================
 # 설정값
@@ -26,6 +40,81 @@ PLAN_QTY_COL_INDEX = int(BOM_CONFIG["plan_qty_col_index"])    # BD열 (0-based)
 HIGHLIGHT_COL = "__BOM_HIGHLIGHT__"
 HIGHLIGHT_PLAN = "plan"
 HIGHLIGHT_CHILD = "child"
+MES_BOM_DB = local_path("mes_bom_db")
+SHARED_COL = "공용 완성품번"
+
+
+def load_mes_part_reference(db_path=MES_BOM_DB):
+    """공유 DB를 읽기 전용으로 열어 품명과 리비전 제외 키를 읽는다."""
+    db_path = Path(db_path)
+    if not db_path.is_file():
+        raise FileNotFoundError(f"품명 참조 DB를 찾을 수 없습니다: {db_path}")
+    names, models = {}, {}
+    uri = db_path.resolve().as_uri()
+    if uri.startswith("file://") and not uri.startswith("file:///"):
+        uri = "file:////" + uri[len("file://"):]
+    with sqlite3.connect(uri + "?mode=ro", uri=True) as conn:
+        for code, model, option in conn.execute(
+            "SELECT part_code, model_code, option_code FROM mes_parts"
+        ):
+            if model:
+                models[clean_part_no(code)] = clean_part_no(model) + clean_part_no(option)
+        # 품목 마스터 품명을 우선 사용한다.
+        for query in (
+            "SELECT child_code, child_name FROM mes_bom ORDER BY id",
+            "SELECT parent_code, parent_name FROM mes_routes ORDER BY parent_code",
+            "SELECT part_code, part_name FROM mes_item_master ORDER BY part_code",
+        ):
+            for code, name in conn.execute(query):
+                if name and str(name).strip():
+                    names[clean_part_no(code)] = str(name).strip()
+    return names, models
+
+
+def revision_key(part, models):
+    part = clean_part_no(part)
+    if part in models:
+        return models[part]
+    match = re.fullmatch(r"([A-Z]{2}\d{6})[A-Z]*", part)
+    return match.group(1) if match else part
+
+
+def parse_bom_levels(values):
+    """ERP의 들여쓰기/화살표가 붙은 레벨도 숫자로 변환한다."""
+    def parse(value):
+        if pd.isna(value):
+            return None
+        match = re.search(r"(\d+(?:\.0+)?)\s*$", str(value))
+        return float(match.group(1)) if match else None
+    return pd.to_numeric(values.map(parse), errors="coerce")
+
+
+def mark_shared_materials(bom_df, names, models):
+    """0레벨별 1~2레벨 사용처를 모아 다른 완성품번을 표시한다."""
+    result = bom_df.copy()
+    owners, row_owners, uses = {}, [], {}
+    current = None
+    levels = parse_bom_levels(result[BOM_LEVEL_COL])
+    for part, level in zip(result[BOM_PART_COL], levels):
+        code = clean_part_no(part)
+        key = revision_key(code, models)
+        if pd.notna(level) and level == 0:
+            current = key if key else None
+            if current:
+                owners.setdefault(current, []).append(code)
+        row_owners.append(current)
+        if current and code and pd.notna(level) and 1 <= level <= 2:
+            uses.setdefault(key, set()).add(current)
+
+    values = []
+    for part, level, owner in zip(result[BOM_PART_COL], levels, row_owners):
+        others = (uses.get(revision_key(part, models), set()) - {owner}
+                  if owner and pd.notna(level) and 1 <= level <= 2 else set())
+        values.append(", ".join(dict.fromkeys(
+            code for key in sorted(others) for code in owners[key]
+        )))
+    result[SHARED_COL] = values
+    return result
 
 
 # =========================
@@ -89,7 +178,7 @@ def filter_bom_with_children(bom_df, planned_parts):
 
     keep_indexes = []
 
-    levels = pd.to_numeric(bom_df[BOM_LEVEL_COL], errors="coerce")
+    levels = parse_bom_levels(bom_df[BOM_LEVEL_COL])
     parts = bom_df["품번정리"]
 
     i = 0
@@ -123,7 +212,7 @@ def mark_bom_plan_hierarchy(bom_df, planned_parts):
     """
 
     result_df = bom_df.copy()
-    levels = pd.to_numeric(result_df[BOM_LEVEL_COL], errors="coerce")
+    levels = parse_bom_levels(result_df[BOM_LEVEL_COL])
     parts = result_df["품번정리"]
     marks = []
     planned_level_stack = []
@@ -233,10 +322,6 @@ def main():
     if not adj_file:
         return
 
-    supplier_file = select_file("협력사(기준정보액셀관리) 파일 선택", root)
-    if not supplier_file:
-        return
-
     plan_file = select_file("계획 수량 파일 선택", root)
     if not plan_file:
         return
@@ -261,6 +346,9 @@ def main():
         progress(5, "BOM 기준 재고 현황 읽는 중...")
         bom_df = pd.read_excel(bom_file, engine="calamine")
         bom_df["품번정리"] = bom_df[BOM_PART_COL].apply(clean_part_no)
+        progress(12, "공용 자재 및 완성품번 조회 중...")
+        part_names, part_models = load_mes_part_reference()
+        bom_df = mark_shared_materials(bom_df, part_names, part_models)
 
         # =========================
         # 재고실사조정 - 재공만 추출
@@ -289,15 +377,9 @@ def main():
         # 협력사 정보 삽입
         # =========================
 
-        progress(45, "협력사 정보 읽는 중...")
-        sup_df = pd.read_excel(supplier_file, engine="calamine")
-        sup_df["품번정리"] = sup_df[SUP_PART_COL].apply(clean_part_no)
-
-        progress(55, "협력사 정보 병합 중...")
-        sup_df = sup_df[["품번정리", SUP_NAME_COL]].drop_duplicates("품번정리")
-        sup_df = sup_df.rename(columns={SUP_NAME_COL: "협력사"})
-
-        bom_df = bom_df.merge(sup_df, on="품번정리", how="left")
+        progress(45, "DB에서 대표 협력사 읽는 중...")
+        suppliers = load_suppliers(MES_BOM_DB.with_name('erp_parts.db'))
+        bom_df['협력사'] = bom_df['품번정리'].map(suppliers).fillna('')
 
         # =========================
         # 계획 품번 읽기
@@ -324,6 +406,7 @@ def main():
         result_df = move_column_after(result_df, "협력사", "품번")
         result_df = move_column_after(result_df, "계획수량", "소요량")
         result_df = move_column_after(result_df, "재공", "재고량")
+        result_df = result_df[[c for c in result_df.columns if c != SHARED_COL] + [SHARED_COL]]
 
         progress(80, "결과 엑셀 파일 생성 중...")
         result_df.to_excel(save_file, index=False)

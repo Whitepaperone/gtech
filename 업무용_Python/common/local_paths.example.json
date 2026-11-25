@@ -1,0 +1,5 @@
+{
+  "mapping_file": "C:/your-folder/품번매핑.xlsx",
+  "mes_bom_db": "C:/your-folder/mes_bom.db",
+  "web_database_dir": "C:/your-folder"
+}

@@ -22,6 +22,7 @@ excel_watch/
 *.fdb
 AppConstants.py
 app_config.json
+local_paths.json
 
 # Firebird DB files (local COA DB and copies)
 Data/*.fdb

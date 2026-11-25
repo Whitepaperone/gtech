@@ -1,3 +1,4 @@
+
 from tkinter import filedialog, messagebox
 import tkinter as tk
 import re
@@ -10,9 +11,10 @@ import pandas as pd
 from openpyxl.styles import Alignment, Border, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from AppConstants import DATA_START_ROW, FINISH_PLAN_SHEET_NAMES, PLAN_SHEET_CONFIG
+from common.LocalPaths import local_path
+from common.AppConstants import DATA_START_ROW, FINISH_PLAN_SHEET_NAMES, PLAN_SHEET_CONFIG
 from COA import apply_part_mapping, fetch_orders_from_api
-from CommonUtils import (
+from common.CommonUtils import (
     create_progress_window,
     normalize_part_no,
     normalize_process_token,
@@ -41,10 +43,7 @@ THIN_BORDER = Border(
 MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 DOC_REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 PKG_REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
-DEFAULT_MAPPING_FILE = Path(
-    r"[REDACTED_PATH]"
-    r"\프로그램\4. 품번매핑.xlsx"
-)
+DEFAULT_MAPPING_FILE = local_path("mapping_file")
 
 
 def _read_shared_strings(book: zipfile.ZipFile) -> list[str]:
