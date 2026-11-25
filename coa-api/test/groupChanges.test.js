@@ -10,6 +10,22 @@ const config = require('../config');
 const { getKoreaDate } = require('../services/dateService');
 const ack = require('../services/acknowledgementService');
 const base = { DDAY: '2026-01-01', SALESCODE: 'S1', ITEMCODE: 'P1' };
+test('price changes are detected even when quantity is unchanged', () => {
+  const changes = snapshots.compareHistorical([{ ...base, QTY: 100, UNITPRICE: 0 }],
+    [{ ...base, QTY: 100, UNITPRICE: 500 }]);
+  assert.deepEqual(changes[0].CHANGED_FIELDS, ['UNITPRICE']);
+  assert.deepEqual(changes[0].OLD_PRICE_PROFILE, [{ UNITPRICE: 0, QTY: 100 }]);
+  assert.deepEqual(changes[0].NEW_PRICE_PROFILE, [{ UNITPRICE: 500, QTY: 100 }]);
+});
+test('same-price splits are ignored and mixed-price changes are detected', () => {
+  const old = [{ ...base, QTY: 100, UNITPRICE: 500 }];
+  assert.deepEqual(snapshots.compareHistorical(old,
+    [{ ...base, QTY: 60, UNITPRICE: '500.0' }, { ...base, QTY: 40, UNITPRICE: 500 }]), []);
+  const changed = snapshots.compareHistorical(old,
+    [{ ...base, QTY: 60, UNITPRICE: 500 }, { ...base, QTY: 40, UNITPRICE: 0 }]);
+  assert.deepEqual(changed[0].CHANGED_FIELDS, ['UNITPRICE']);
+  assert.deepEqual(snapshots.compareHistorical(old, [{ ...base, QTY: 120, UNITPRICE: 500 }])[0].CHANGED_FIELDS, ['QTY']);
+});
 test('splitting rows, replacing indexes and changing customers are ignored', () => {
   assert.deepEqual(snapshots.compareHistorical([{ ...base, IINDEX: 1, QTY: 100 }],
     [{ ...base, IINDEX: 2, QTY: 60, CUSTOMERNAME: 'changed' }, { ...base, IINDEX: 3, QTY: 40 }]), []);

@@ -83,18 +83,43 @@ function compareHistorical(snapshotRows, currentRows) {
   const changes = [];
   for (const [key, row] of currentMap) {
     const old = oldMap.get(key);
-    if (old && Math.abs(old.QTY - row.QTY) < 1e-9) continue;
+    const oldPrices = old ? priceProfile(old) : [];
+    const newPrices = priceProfile(row);
+    const changedFields = [];
+    if (old && Math.abs(old.QTY - row.QTY) >= 1e-9) changedFields.push('QTY');
+    if (old && JSON.stringify(priceSignature(oldPrices, old.QTY)) !==
+        JSON.stringify(priceSignature(newPrices, row.QTY))) changedFields.push('UNITPRICE');
+    if (old && !changedFields.length) continue;
     changes.push({ ...row, CHANGE_TYPE: old ? 'MODIFIED' : 'PAST_NEW',
-      CHANGED_FIELDS: old ? ['QTY'] : [], OLD_VALUES: old ? { QTY: old.QTY } : {},
+      CHANGED_FIELDS: changedFields, OLD_VALUES: old ? { QTY: old.QTY } : {},
+      OLD_PRICE_PROFILE: oldPrices, NEW_PRICE_PROFILE: newPrices,
       OLD_TOTAL_QTY: old ? old.QTY : 0, NEW_TOTAL_QTY: row.QTY,
       GROUP_COMPARISON: true });
   }
   for (const [key, old] of oldMap) {
     if (!currentMap.has(key)) changes.push({ ...old, CHANGE_TYPE: 'DELETED',
+      OLD_PRICE_PROFILE: priceProfile(old), NEW_PRICE_PROFILE: [],
       CHANGED_FIELDS: [], OLD_VALUES: {}, OLD_TOTAL_QTY: old.QTY,
       NEW_TOTAL_QTY: 0, GROUP_COMPARISON: true });
   }
   return changes;
+}
+
+function priceProfile(group) {
+  const totals = new Map();
+  for (const row of group.SOURCE_ROWS) {
+    const price = row.UNITPRICE == null || row.UNITPRICE === '' ? null : Number(row.UNITPRICE);
+    if (price !== null && !Number.isFinite(price)) throw new Error('Invalid shipment price');
+    totals.set(price, (totals.get(price) || 0) + Number(row.QTY ?? 0));
+  }
+  return [...totals].sort(([a], [b]) => String(a).localeCompare(String(b)))
+    .map(([UNITPRICE, QTY]) => ({ UNITPRICE, QTY }));
+}
+
+function priceSignature(profile, total) {
+  // Equal-price row splits do not count as price changes.
+  return profile.map(({ UNITPRICE, QTY }) => [UNITPRICE,
+    total ? Number((QTY / total).toFixed(12)) : QTY]);
 }
 
 module.exports = {
