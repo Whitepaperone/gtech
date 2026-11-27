@@ -250,6 +250,24 @@ class MESBuilderTests(unittest.TestCase):
         project.reorder(material.id, core.id, after=True)
         self.assertEqual([n.part for n in project.children(tank.id)], [core.part, material.part])
 
+    def test_shift_sibling_preserves_children_and_export_order(self):
+        project = build_project(self.items, self.db)
+        nodes = {n.part: n for n in project.nodes}
+        core, material, tank = nodes['IA000003A'], nodes['AB000006A'], nodes['IA000002A']
+        before = project.to_json()
+        self.assertFalse(project.shift_sibling(core.id, -1))
+        self.assertEqual(project.to_json(), before)
+        self.assertTrue(project.shift_sibling(core.id, 1))
+        self.assertEqual([n.part for n in project.children(tank.id)], [material.part, core.part])
+        self.assertEqual(project.children(core.id)[0].part, 'J-000007A')
+        self.assertEqual(core.parent, tank.id)
+        rows = [r for r in output_tables(project, self.db)[1] if r[0] == tank.part]
+        self.assertEqual([(r[6], r[5]) for r in rows], [(material.part, 1), (core.part, 2)])
+        self.assertFalse(project.shift_sibling(core.id, 1))
+        self.assertTrue(project.shift_sibling(core.id, -1))
+        self.assertEqual([n.part for n in project.children(tank.id)], [core.part, material.part])
+        self.assertEqual(project.children(core.id)[0].part, 'J-000007A')
+
     def test_invalid_reorder_does_not_modify_project(self):
         project = build_project(self.items, self.db)
         nodes = {n.part: n for n in project.nodes}

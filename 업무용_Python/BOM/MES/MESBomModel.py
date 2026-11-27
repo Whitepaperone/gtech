@@ -210,6 +210,19 @@ class Project:
         node.parent = target.id
         # 이동 시 수량은 절대 곱하거나 나누지 않는다.
 
+    def shift_sibling(self, node_id, offset):
+        """Move one place among siblings without changing the hierarchy."""
+        node = self.get(node_id)
+        siblings = self.children(node.parent)
+        index = siblings.index(node)
+        target_index = index + offset
+        if not 0 <= target_index < len(siblings):
+            return False
+        target = siblings[target_index]
+        self.nodes.remove(node)
+        self.nodes.insert(self.nodes.index(target) + int(offset > 0), node)
+        return True
+
     def reorder(self, node_id, target_id, after=False):
         """Place a subtree before/after a row, preserving its descendants."""
         if node_id == target_id:

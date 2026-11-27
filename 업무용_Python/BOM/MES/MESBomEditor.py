@@ -118,7 +118,8 @@ class Editor:
         panes.add(left, weight=4)
         panes.add(right, weight=2)
         columns = ('stage', 'name', 'quantity', 'unit', 'route', 'issue', 'remark')
-        self.tree = ttk.Treeview(left, columns=columns, selectmode='browse')
+        ttk.Style(root).configure('BOM.Treeview', rowheight=30)
+        self.tree = ttk.Treeview(left, columns=columns, selectmode='browse', style='BOM.Treeview')
         self.tree.heading('#0', text='품번 / 구성')
         self.tree.column('#0', width=210, minwidth=140)
         for key, title, width in [('stage', '단계', 75), ('name', '품명', 180), ('quantity', '소진수량', 70),
@@ -132,6 +133,13 @@ class Editor:
         xscroll.grid(row=1, column=0, sticky='ew')
         left.rowconfigure(0, weight=1)
         left.columnconfigure(0, weight=1)
+        order_buttons = ttk.Frame(left, padding=(0, 5))
+        order_buttons.grid(row=2, column=0, sticky='ew')
+        ttk.Button(order_buttons, text='▲ 위로', command=lambda: self.shift_selected(-1)).pack(side='left', padx=3)
+        ttk.Button(order_buttons, text='▼ 아래로', command=lambda: self.shift_selected(1)).pack(side='left', padx=3)
+        ttk.Label(order_buttons, text='같은 상위 품목 안에서 순서 변경 · Alt+↑ / Alt+↓').pack(side='left', padx=6)
+        self.tree.bind('<Alt-Up>', lambda e: self.shift_selected(-1))
+        self.tree.bind('<Alt-Down>', lambda e: self.shift_selected(1))
         self.tree.tag_configure(FINISH, background='#dfeaf4')
         self.tree.tag_configure(TANK, background='#e4f0e6')
         self.tree.tag_configure(CORE, background='#fff0d7')
@@ -452,6 +460,22 @@ class Editor:
                 if n.stage == TANK:
                     n.issue = self.tank_warehouse.get()
             self.refresh()
+
+    def shift_selected(self, offset):
+        if not self.tree.selection() or not self.commit_pending():
+            return 'break'
+        node = self.selected()
+        before = self.project.to_json()
+        if self.project.shift_sibling(node.id, offset):
+            self.undo_stack.append(before)
+            self.dirty = True
+            self.refresh(node.id)
+            self.tree.see(node.id)
+            self.tree.focus_set()
+            self.status.set(f'{node.part}: {"위로" if offset < 0 else "아래로"} 이동했습니다. · Ctrl+Z로 되돌리기')
+        else:
+            self.status.set('같은 상위 품목 안에서 이미 맨 위 또는 맨 아래입니다.')
+        return 'break'
 
     def drag_start(self, event):
         self.drag_id = self.tree.identify_row(event.y)
