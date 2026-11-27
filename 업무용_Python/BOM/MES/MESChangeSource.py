@@ -9,7 +9,7 @@ for _folder in (_base, _base / 'BOM', _base / 'BOM' / 'ERP', _base / 'BOM' / 'ME
         _path_sys.path.append(str(_folder))
 
 from collections import defaultdict
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from decimal import Decimal
 import re
 from types import SimpleNamespace
@@ -232,6 +232,39 @@ def build_change_project(path, db, sheet=None):
                 if node.stage == 'TANK' and node.parent is not None:
                     from MESBomModel import TANK_WAREHOUSES
                     node.issue = TANK_WAREHOUSES[0]
+            # 명시적인 A 행은 최종 구조의 부모를 찾을 수 있으면 바로 추가한다.
+            # 품번만으로 부모가 여러 개 잡히는 경우에는 기존 검토 절차를 유지한다.
+            added_paths = {i.path for i in final_items
+                           if getattr(i, 'change_action', '') in {'A', 'ADD'}}
+            mapped = {target_root.id: baseline_root}
+            pending = list(final.nodes)
+            while pending:
+                progressed = False
+                remaining = []
+                for node in pending:
+                    if node.id in mapped:
+                        continue
+                    parent = mapped.get(node.parent)
+                    if node.parent is not None and parent is None:
+                        remaining.append(node)
+                        continue
+                    candidates = [n for n in project.nodes if n.part == node.part
+                                  and (parent is None or n.parent == parent.id)]
+                    if len(candidates) == 1:
+                        mapped[node.id] = candidates[0]
+                        progressed = True
+                    elif node.source_path in added_paths and (node.parent is None or parent is not None):
+                        inserted = replace(node, id=uuid.uuid4().hex,
+                                           parent=parent.id if parent else None)
+                        inserted.notes += '; 취탈리스트 A: 자동 추가'
+                        project.nodes.append(inserted)
+                        mapped[node.id] = inserted
+                        progressed = True
+                    else:
+                        remaining.append(node)
+                if not progressed:
+                    break
+                pending = remaining
             active_parts = {n.part for n in project.nodes}
             final_parts = {n.part for n in final.nodes}
             for node in project.nodes:

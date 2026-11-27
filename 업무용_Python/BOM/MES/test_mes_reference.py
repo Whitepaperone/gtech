@@ -95,7 +95,30 @@ class ReferenceTests(unittest.TestCase):
         deleted = next(r for r in project.review if r['node']['part'] == 'AB000002A')
         self.assertEqual(deleted['decision'], '삭제(D)')
         self.assertEqual(float(next(n.quantity for n in project.nodes if n.part == 'AB000001A')), 5)
-        self.assertTrue(any(r['node']['part'] == 'AB000003A' and r['decision'] == '미검토' for r in project.review))
+        added = next(n for n in project.nodes if n.part == 'AB000003A')
+        self.assertEqual(project.get(added.parent).part, 'IA000021A')
+        self.assertEqual(float(added.quantity), 4)
+        self.assertFalse(any(r['node']['part'] == added.part for r in project.review))
+
+    def test_explicit_add_does_not_require_item_master(self):
+        del self.db['items']['AB000003A']
+        project = build_change_project(self.action_list(), self.db)
+        added = next(n for n in project.nodes if n.part == 'AB000003A')
+        self.assertEqual(project.get(added.parent).part, 'IA000021A')
+        self.assertEqual(float(added.quantity), 4)
+
+    def test_explicit_add_with_missing_parent_stays_in_review(self):
+        path = self.action_list()
+        from openpyxl import load_workbook
+        wb = load_workbook(path)
+        wb.active.cell(4, 7, 'IA000099A')
+        wb.active.cell(4, 3, 'IA000098A')
+        wb.save(path)
+        wb.close()
+        self.db['items']['IA000099A'] = dict(self.db['items']['IA000021A'])
+        project = build_change_project(path, self.db)
+        self.assertNotIn('AB000003A', [n.part for n in project.nodes])
+        self.assertTrue(any(r['node']['part'] == 'AB000003A' for r in project.review))
 
     def test_unchanged_row_ignores_after_cells_and_deleted_parent_subtree(self):
         path = self.action_list()
