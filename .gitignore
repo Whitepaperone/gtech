@@ -7,6 +7,7 @@ node_modules/
 attendance-app/src.zip
 dist/*.exe
 dist/*.txt
+업무용_Python/BOM/MES/dist/
 build/
 excel_watch/
 단일파일 버전/
