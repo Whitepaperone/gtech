@@ -330,6 +330,9 @@ def configure_node(node, db):
         node.route = (ROUTES[CORE][1] if node.stage == CORE and prefix.startswith('IC') else ROUTES[node.stage][0])
         candidates = [r for r in db['routes'] if r['parent_code'] == node.part and r['route_type'] == '대표경로' and r['use_status'] == '사용']
         compatible = [r for r in candidates if r['route_code'] in ROUTES[node.stage]]
+        if not compatible and node.stage != ACCESSORY:
+            standard_routes = {code for options in ROUTES.values() for code in options}
+            compatible = [r for r in candidates if r['route_code'] not in standard_routes]
         if len(compatible) == 1:
             node.route = compatible[0]['route_code']
             node.receipt = compatible[0]['receipt_warehouse']
@@ -381,23 +384,29 @@ def build_project(items, db, names=None):
             continue
         part = str(item.part_number).strip()
         info = db['items'].get(part, {})
-        accessory = any(path[:len(p)] == p for p in accessory_paths)
-        reason = item_block_reason(part, db, accessory=accessory)
-        if reason:
-            if path == root_path:
-                raise ValueError(f'{part}: {reason}')
-            blocked.append(path)
-            project.omitted.append(f'{part}: {reason}')
-            continue
         name = info.get('part_name') or names.get(part, '')
         has_children = any(other[:len(path)] == path and len(other) > len(path) for _, other in records)
         stage, note = classify(part, name, has_children, path == root_path)
+        source_stage, _ = classify(part, names.get(part, ''), has_children, path == root_path)
+        if path != root_path and (stage in (None, MATERIAL) or note) and source_stage in (TANK, CORE):
+            stage, note = source_stage, '원본 품명으로 생산 단계 확인'
         db_stages = {s for r in db['routes'] if r['parent_code'] == part and r['use_status'] == '사용'
                      and r['route_type'] == '대표경로' for s, options in ROUTES.items() if r['route_code'] in options}
         if len(db_stages) == 1 and (stage is None or note or (path == root_path and db_stages == {TANK})):
             candidate = next(iter(db_stages))
             if candidate in (TANK, CORE):
                 stage, note = candidate, 'DB 대표경로로 생산 단계 확인'
+        accessory = any(path[:len(p)] == p for p in accessory_paths)
+        reason = item_block_reason(part, db, accessory=accessory)
+        if reason:
+            if path == root_path:
+                raise ValueError(f'{part}: {reason}')
+            if reason == 'MES 미사용 품번' and stage is None and has_children:
+                project.omitted.append(f'{part} {name}: 미사용 중간 ASSY만 생략 · 하위 품목은 유지 (수량 그대로)')
+                continue
+            blocked.append(path)
+            project.omitted.append(f'{part}: {reason}')
+            continue
         if stage is None:
             project.omitted.append(f'{part} {name}: 중간 ASSY 생략 (하위 수량 그대로)')
             continue
@@ -586,7 +595,11 @@ def output_tables(project, db):
             if project.children(node.id):
                 errors.append(f'{node.part}: 자재 아래 하위 품목이 있습니다. 단계를 수정하세요.')
             continue
-        if not node.route or node.route not in ROUTES.get(node.stage, []):
+        standard_routes = {code for options in ROUTES.values() for code in options}
+        stored_custom_route = node.stage != ACCESSORY and node.route not in standard_routes and any(
+            r['parent_code'] == node.part and r['route_type'] == '대표경로'
+            and r['use_status'] == '사용' and r['route_code'] == node.route for r in db['routes'])
+        if not node.route or (node.route not in ROUTES.get(node.stage, []) and not stored_custom_route):
             errors.append(f'{node.part}: {node.stage} 경로코드를 선택하세요.')
         if not node.receipt:
             errors.append(f'{node.part}: 입고창고를 입력하세요.')

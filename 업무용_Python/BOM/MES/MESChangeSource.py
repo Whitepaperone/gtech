@@ -56,6 +56,12 @@ def read_change_models(path, sheet=None):
                             value = code(candidate.value)
                             if value:
                                 return value
+            # Some change lists put only product IDs (with drawing revisions)
+            # above each Part Number header, without a COOLING MODULE label.
+            for r in range(header - 1, 0, -1):
+                value = code(ws.cell(r, part_col).value)
+                if value:
+                    return value
             for r in range(header + 1, ws.max_row + 1):
                 if level_number(row_level(ws, r, columns)) == 0:
                     value = code(ws.cell(r, part_col).value)
@@ -190,7 +196,7 @@ def build_change_project(path, db, sheet=None):
             project = final
             project.omitted.append(f'참고 모델 {reference or "미확인"}: DB BOM이 없어 최종 리스트로 구성했습니다.')
         else:
-            project = build_project(baseline, db)
+            project = build_project(baseline, db, names)
             project.reference = reference
             # D 행은 참고 DB를 복사해도 현재 구성에 남기지 않는다.
             deleted_paths = getattr(final_items[0], 'deleted_paths', [])
@@ -250,16 +256,36 @@ def build_change_project(path, db, sheet=None):
 def apply_reuse_rules(project, actions):
     """구분 없는 기존 생산품은 링크만 유지하고 그 아래를 이번 업로드에서 제외한다."""
     changed = {'C', 'CHANGE', 'A', 'ADD'}
+    changed_parts = {part for part, markers in actions.items() if set(markers) & changed}
+    needed_parts = set(changed_parts)
+    # Final-only assemblies live in the review list before the user inserts them.
+    # Their unchanged ancestors must not erase those review entries either.
+    for entry in project.review:
+        node = entry['node']
+        if node['part'] in changed_parts:
+            needed_parts.update(p.strip() for p in node.get('source_path', '').split('>') if p.strip())
     for node in project.nodes:
-        if node.stage != MATERIAL and not (set(actions.get(node.part, set())) & changed):
-            node.reuse_existing = True
-            node.notes = f'{node.notes}; 기존 DB BOM 유지: 경로/BOM 업로드 제외'.strip('; ')
+        if node.part in needed_parts:
+            parent = project.get(node.parent) if node.parent else None
+            while parent:
+                needed_parts.add(parent.part)
+                parent = project.get(parent.parent) if parent.parent else None
+    for node in project.nodes:
+        if node.stage != MATERIAL:
+            node.reuse_existing = node.part not in needed_parts
+            if node.reuse_existing:
+                node.notes = f'{node.notes}; 기존 DB BOM 유지: 경로/BOM 업로드 제외'.strip('; ')
+                project.omitted.append(f'{node.part}: C/A 및 하위 변경 없음 · 기존 DB BOM 유지')
+            elif node.part not in changed_parts:
+                node.notes = f'{node.notes}; 하위 C/A 변경 반영: 상위 BOM 구성 유지'.strip('; ')
+                project.omitted.append(f'{node.part}: 하위 C/A 변경이 있어 상위 구성을 유지했습니다.')
     reused_parts = {n.part for n in project.nodes if n.reuse_existing}
     for entry in project.review:
         node = entry['node']
-        if node['stage'] != MATERIAL and not (set(actions.get(node['part'], set())) & changed):
-            node['reuse_existing'] = True
-            reused_parts.add(node['part'])
+        if node['stage'] != MATERIAL:
+            node['reuse_existing'] = node['part'] not in needed_parts
+            if node['reuse_existing']:
+                reused_parts.add(node['part'])
     removed = set()
     while True:
         descendants = {n.id for n in project.nodes if n.parent in removed or

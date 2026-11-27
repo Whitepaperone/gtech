@@ -196,6 +196,88 @@ class ReferenceTests(unittest.TestCase):
         self.assertIn('IA000031A', {r[0] for r in routes})
         self.assertTrue(any(r[0] == 'IA000031A' and r[6] == 'AB000005A' and r[9] == 3 for r in bom))
 
+    def test_unchanged_root_does_not_hide_changed_tank_and_core(self):
+        path = self.reuse_list(core_action='C')
+        from openpyxl import load_workbook
+        wb = load_workbook(path)
+        ws = wb.active
+        ws.cell(1, 8, 'HA000010A')
+        ws.cell(3, 1).value = None
+        ws.cell(3, 7).value = None
+        wb.save(path)
+        wb.close()
+        project = build_change_project(path, self.db)
+        by_part = {n.part: n for n in project.nodes}
+        self.assertIn('IA000021A', by_part)
+        self.assertIn('IA000031A', by_part)
+        self.assertFalse(by_part['HA000010A'].reuse_existing)
+        self.assertEqual(output_tables(project, self.db)[2], [])
+
+    def test_header_product_ids_and_inactive_intermediate_assy(self):
+        path = self.folder / 'metadata_change.xlsx'
+        wb = Workbook()
+        ws = wb.active
+        ws.cell(3, 4, 'HA000010A/3(MODEL)')
+        ws.cell(3, 8, 'HA000020A/0(OPTION)')
+        ws.cell(3, 12, 'HA000020A/1(OPTION)')
+        headers = ['', 'Level', 'Part Name', 'ID(Part Number)', 'Rev', 'Remark', "Q'ty",
+                   'ID(Part Number)', 'Rev', 'Remark', "Q'ty", 'ID(Part Number)', 'Rev', 'Remark', "Q'ty"]
+        for col, value in enumerate(headers, 1):
+            ws.cell(4, col, value)
+        rows = [(1, 'AB000009A', 'RAD+CAC SUB ASSY'),
+                (2, 'IA000011A', 'RADIATOR ASSY'), (3, 'IA000030A', 'CORE ASSY'),
+                (4, 'AB000001A', 'BRACKET')]
+        for row, (level, part, name) in enumerate(rows, 5):
+            ws.cell(row, 2, level)
+            ws.cell(row, 3, name)
+            ws.cell(row, 4, part)
+            ws.cell(row, 7, 1)
+        wb.save(path)
+        wb.close()
+        self.db['items']['AB000009A'] = dict(part_name='RAD+CAC SUB ASSY', use_status='미사용')
+        self.db['items']['IA000011A']['part_name'] = 'THERMAL (RADIATOR)'
+        self.db['items']['IA000030A'] = dict(part_name='CORE ASSY', use_status='사용', raw_json='{}')
+        self.db['bom'] = [dict(parent_code=p, child_code=c, consumption_qty='1', route_name=route, issue_warehouse='원자재창고')
+                          for p, c, route in [('HA000010A', 'IA000011A', '완성조립'),
+                                              ('IA000011A', 'IA000030A', 'CLINCHING'),
+                                              ('IA000030A', 'AB000001A', 'CORE조립>BRAZING')]]
+        self.db['routes'] = [dict(parent_code='IA000011A', route_type='대표경로', route_code='CLINCHING',
+                                  use_status='사용', receipt_warehouse='현장창고')]
+        reference, items, names, _ = read_change_models(path)
+        self.assertEqual(reference, 'HA000010A')
+        self.assertEqual(items[0].part_number, 'HA000020A')
+        final = build_project(items, self.db, names)
+        self.assertIn('IA000030A', [n.part for n in final.nodes])
+        project = build_change_project(path, self.db)
+        tank = next(n for n in project.nodes if n.part == 'IA000011A')
+        self.assertEqual(tank.stage, 'TANK')
+        self.assertEqual(tank.route, 'CLINCHING')
+        self.assertTrue(tank.reuse_existing)
+        self.assertNotIn('AB000009A', [n.part for n in project.nodes])
+        self.assertEqual(output_tables(project, self.db)[2], [])
+
+    def test_unchanged_tank_does_not_hide_changed_core(self):
+        project = build_change_project(self.reuse_list(tank_action='', core_action='C'), self.db)
+        by_part = {n.part: n for n in project.nodes}
+        self.assertIn('IA000031A', by_part)
+        self.assertFalse(by_part['IA000011A'].reuse_existing)
+        self.assertEqual(output_tables(project, self.db)[2], [])
+
+    def test_changed_review_entries_are_not_silently_discarded_by_root_reuse(self):
+        path = self.reuse_list(core_action='C')
+        from openpyxl import load_workbook
+        wb = load_workbook(path)
+        wb.active.cell(1, 8, 'HA000010A')
+        wb.active.cell(3, 1).value = None
+        wb.active.cell(3, 7).value = None
+        wb.save(path)
+        wb.close()
+        self.db['bom'] = self.db['bom'][:1]
+        project = build_change_project(path, self.db)
+        review_parts = {r['node']['part'] for r in project.review}
+        self.assertIn('IA000031A', review_parts)
+        self.assertFalse(project.primary_root().reuse_existing)
+
     def test_unchanged_tank_stops_entire_subtree(self):
         project = build_change_project(self.reuse_list(tank_action=''), self.db)
         self.assertEqual({n.part for n in project.nodes}, {'HA000020A', 'IA000011A'})

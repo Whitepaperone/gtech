@@ -548,6 +548,32 @@ class MESBuilderTests(unittest.TestCase):
         self.assertNotIn('J-000007A', [n.part for n in project.nodes])
         self.assertTrue(any('미사용/제외' in reason for reason in project.omitted))
 
+    def test_inactive_design_assy_is_flattened_without_dropping_children(self):
+        self.db['items']['AB000005A']['use_status'] = '미사용'
+        project = build_project(self.items, self.db)
+        nodes = {n.part: n for n in project.nodes}
+        self.assertNotIn('AB000005A', nodes)
+        self.assertEqual(nodes['AB000006A'].parent, nodes['IA000002A'].id)
+        self.assertEqual(nodes['AB000006A'].quantity, '11')
+        self.assertTrue(any('미사용 중간 ASSY만 생략' in s for s in project.omitted))
+        self.assertEqual(output_tables(project, self.db)[2], [])
+
+    def test_inactive_production_core_still_blocks_its_subtree(self):
+        self.db['items']['IA000003A']['use_status'] = '미사용'
+        project = build_project(self.items, self.db)
+        self.assertNotIn('IA000003A', [n.part for n in project.nodes])
+        self.assertNotIn('J-000007A', [n.part for n in project.nodes])
+
+    def test_source_production_name_and_existing_custom_route_are_preserved(self):
+        self.db['items']['IA000002A']['part_name'] = 'THERMAL (RADIATOR)'
+        self.db['routes'] = [dict(parent_code='IA000002A', route_type='대표경로',
+                                 route_code='CLINCHING', receipt_warehouse='현장창고', use_status='사용')]
+        project = build_project(self.items, self.db, {'IA000002A': 'RADIATOR ASSY'})
+        tank = next(n for n in project.nodes if n.part == 'IA000002A')
+        self.assertEqual(tank.stage, TANK)
+        self.assertEqual(tank.route, 'CLINCHING')
+        self.assertEqual(output_tables(project, self.db)[2], [])
+
     def test_source_parsers_reused_for_both_formats(self):
         change = self.folder / 'change.xlsx'
         wb = Workbook()
