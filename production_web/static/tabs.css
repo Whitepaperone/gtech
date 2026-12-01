@@ -2,3 +2,8 @@
 .plan-tabs .active { background:#285c48; color:#fff }
 .plan-tabs button { min-width:88px }
 #compare-results td:last-child button.compare-basket-toggle { border:1px solid #a6c8b4; background:#eaf4eb; color:#245841; padding:7px 12px; font-weight:700; border-radius:6px }
+.comparison-multi { position:relative; min-width:150px }
+.comparison-multi summary { cursor:pointer; padding:10px; border:1px solid #dbe5dc; border-radius:8px; background:white }
+.comparison-multi div { position:absolute; z-index:10; min-width:220px; max-height:250px; overflow:auto; padding:8px; background:white; border:1px solid #dbe5dc; box-shadow:0 5px 18px #0002 }
+.comparison-multi div label { display:flex; align-items:center; gap:6px; margin:4px 0; font-weight:400; white-space:nowrap }
+.comparison-multi div input { width:auto; margin:0 }
