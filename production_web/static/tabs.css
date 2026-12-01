@@ -1,3 +1,4 @@
 .plan-tabs { display:flex; gap:8px; flex-wrap:wrap; margin:0 0 18px }
 .plan-tabs .active { background:#285c48; color:#fff }
 .plan-tabs button { min-width:88px }
+#compare-results td:last-child button.compare-basket-toggle { border:1px solid #a6c8b4; background:#eaf4eb; color:#245841; padding:7px 12px; font-weight:700; border-radius:6px }
