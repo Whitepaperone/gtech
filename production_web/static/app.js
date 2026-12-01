@@ -8,6 +8,7 @@ document.querySelector('#compare-results thead tr').innerHTML='<th>날짜</th><t
 document.querySelector('#compare-status-filter').closest('.field').hidden=true;
 document.querySelector('#actual-file').closest('.field').insertAdjacentHTML('beforebegin','<p id="actual-latest"></p>');
 document.querySelectorAll('.nav').forEach(button=>button.addEventListener('click',()=>{
+  try{sessionStorage.setItem('production-active-page',button.dataset.page)}catch{}
   document.querySelectorAll('.nav').forEach(b=>b.classList.toggle('active',b===button));
   document.querySelectorAll('.page').forEach(p=>p.hidden=p.id!==button.dataset.page);
   if(button.dataset.page==='calendar') loadCalendar();
@@ -193,8 +194,9 @@ toolbar.className='comparison-toolbar';searchGroup.className='comparison-search-
 oldFilters.before(toolbar);toolbar.append(searchGroup,actionGroup);
 searchGroup.append($('#compare-search').closest('.field'),$('#compare-filter').closest('.field'));
 const sorting=$('#compare-sort').closest('.field');sorting.classList.add('comparison-sort');
-const exclusionButton=$('#comparison-exclusions-toggle'),exclusionWrap=exclusionButton.parentElement,exportButton=$('#compare-export'),basketWrap=exportButton.parentElement;
-actionGroup.append(sorting,exclusionButton,exportButton,$('#compare-clear'),$('#compare-basket-count'));
+const exclusionButton=$('#comparison-exclusions-toggle'),exclusionWrap=exclusionButton.parentElement,exportButton=$('#compare-export'),basketWrap=exportButton.parentElement,actionRow=document.createElement('div');
+actionRow.className='comparison-action-row';actionRow.append(exclusionButton,$('#compare-clear'),$('#compare-basket-count'));
+actionGroup.append(sorting,actionRow,exportButton);
 exclusionWrap.remove();basketWrap.remove();oldFilters.remove();
 $('#compare-results .table-wrap').before($('#compare-count'));
 function populateCompareFilters(){for(const [id,key,label] of [['compare-process','공정','공정'],['compare-judgment','판정','판정'],['compare-part','품번','품번']]){const el=document.getElementById(id),values=[...new Set(comparisonData.items.map(item=>String(item.data[key]||'').trim()).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ko',{numeric:true}));el.classList.remove('has-selection');el.querySelector('summary').textContent=`전체 ${label}`;el.querySelector('div').innerHTML=`<button type="button" class="compare-filter-reset">전체 보기</button>`+values.map(value=>`<label><input type="checkbox" value="${esc(value)}"> ${esc(value)}</label>`).join('')}}
@@ -228,3 +230,4 @@ $('#comparison-exclusions-body').addEventListener('click',async e=>{const button
 $('#compare-clear').addEventListener('click',()=>{comparisonBasket.clear();saveBasket();comparisonRender()});
 $('#compare-export').addEventListener('click',async()=>{if(!comparisonBasket.size){$('#compare-message').textContent='먼저 신규 작업지시를 담아주세요.';return}try{const res=await fetch('/api/comparisons/export',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({run_id:comparisonData.run.id,item_ids:[...comparisonBasket]})});if(!res.ok){const data=await res.json();throw Error(data.detail||'엑셀을 만들지 못했습니다.')}const url=URL.createObjectURL(await res.blob()),a=document.createElement('a');a.href=url;a.download='신규_작업지시.xlsx';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}catch(e){$('#compare-message').textContent=e.message}});
 $('#compare-run').addEventListener('click',async()=>{const plan=sharedPlanFile,mes=$('#compare-mes').files[0],day=$('#compare-date').value,msg=$('#compare-message'),button=$('#compare-run');if(!plan||!mes||!day){msg.textContent='공통 생산계획 파일, MES 작업지시 파일과 미달 기준일을 선택하세요.';return}const form=new FormData();form.append('plan_file',plan);form.append('mes_file',mes);form.append('base_date',day);button.disabled=true;msg.textContent='파일을 읽고 비교하고 있습니다…';try{const res=await fetch('/api/comparisons',{method:'POST',body:form}),data=await res.json();if(!res.ok)throw Error(data.detail||'비교하지 못했습니다.');await comparisonLoad();msg.textContent=`비교 ${data.count}건을 저장했습니다.`}catch(e){msg.textContent=e.message}finally{button.disabled=false}});
+try{const activePage=sessionStorage.getItem('production-active-page');if(activePage){const button=[...document.querySelectorAll('.nav')].find(el=>el.dataset.page===activePage);if(button)button.click()}}catch{}
