@@ -37,6 +37,10 @@ $('#save-calendar').addEventListener('click',async()=>{const msg=$('#calendar-me
 $('#calendar-body').addEventListener('click',async e=>{const day=e.target.dataset.date;if(!day||!confirm(`${day} 예외를 삭제하시겠어요? 기본 근무일 규칙이 적용됩니다.`))return;try{const res=await fetch(`/api/calendar/${day}`,{method:'DELETE'});if(!res.ok)throw Error('삭제하지 못했습니다.');await loadCalendar()}catch(e){$('#calendar-message').textContent=e.message}});
 
 let planData=null;
+let sharedPlanFile=null;
+$('#plan-file').closest('.plan-input').insertAdjacentHTML('afterend','<p class="shared-plan-label">공통 생산계획 파일을 선택해 주세요.</p>');
+$('#compare-plan').closest('.field').insertAdjacentHTML('afterend','<p class="shared-plan-label">공통 생산계획 파일을 선택해 주세요.</p>');
+function showSharedPlan(){document.querySelectorAll('.shared-plan-label').forEach(el=>{el.textContent=sharedPlanFile?`공통 생산계획: ${sharedPlanFile.name} · 생산계획 조회와 작지 비교에 사용`:'공통 생산계획 파일을 선택해 주세요.'})}
 document.querySelector('.nav[data-page="core-plan"] span').textContent='생산계획 조회';
 $('#core-plan h2').textContent='생산계획 조회';
 $('#core-plan .intro p').textContent='생산계획 파일에서 선택한 공정의 계획·실적·미달을 읽어옵니다. 원본 파일은 수정하지 않습니다.';
@@ -49,11 +53,13 @@ document.querySelectorAll('[data-plan-tab]').forEach(tab=>tab.addEventListener('
   const kind=tab.dataset.planTab; $('#plan-sheet').value=kind;
   document.querySelectorAll('[data-plan-tab]').forEach(x=>x.classList.toggle('active',x===tab));
   if(planCache[kind]){planData=planCache[kind];$('#plan-summary').textContent=`${planData.sheet} · 품번을 누르면 BOM을 조회합니다.`;$('#plan-settings').textContent='상세 설정은 이 공정을 다시 불러오면 표시됩니다.';$('#plan-results').hidden=false;$('#plan-save').disabled=false;renderPlan()}
-  else if($('#plan-file').files[0]) $('#plan-load').click();
+  else if(sharedPlanFile) $('#plan-load').click();
   else {planData=null;$('#plan-results').hidden=true;$('#plan-save').disabled=true;$('#plan-message').textContent='파일을 선택한 후 계획 불러오기를 누르세요.'}
 }));
 $('#plan-load').insertAdjacentHTML('afterend',' <button id="plan-save" class="secondary" disabled>이 계획을 DB에 저장</button> <button id="plan-latest" class="secondary">저장된 계획 불러오기</button>');
-$('#plan-file').addEventListener('change',()=>{for(const key of Object.keys(planCache))delete planCache[key];planData=null;$('#plan-results').hidden=true;$('#plan-save').disabled=true});
+function setSharedPlan(file, source){if(!file)return;sharedPlanFile=file;for(const key of Object.keys(planCache))delete planCache[key];planData=null;$('#plan-results').hidden=true;$('#plan-save').disabled=true;const other=source==='plan'?$('#compare-plan'):$('#plan-file');other.value='';showSharedPlan();$('#plan-message').textContent='공통 생산계획 파일이 변경되었습니다. 공정을 다시 불러오세요.';$('#compare-message').textContent='선택한 공통 생산계획으로 비교합니다. 기존 비교 결과는 그대로 보관됩니다.'}
+$('#plan-file').addEventListener('change',e=>setSharedPlan(e.target.files[0],'plan'));
+$('#compare-plan').addEventListener('change',e=>setSharedPlan(e.target.files[0],'compare'));
 $('#plan-search').closest('.field').insertAdjacentHTML('afterend', '<div class="field"><label for="plan-kind">조회 구분</label><select id="plan-kind"><option value="계획">계획</option><option value="실적">실적</option><option value="미달">미달</option></select></div>');
 function renderPlan(){
   if(!planData)return;
@@ -68,18 +74,18 @@ function renderPlan(){
 }
 ['plan-search','plan-from','plan-to','plan-kind'].forEach(id=>document.getElementById(id).addEventListener('input',renderPlan));
 $('#plan-load').addEventListener('click',async()=>{
-  const file=$('#plan-file').files[0], msg=$('#plan-message'), button=$('#plan-load');
+  const file=sharedPlanFile, msg=$('#plan-message'), button=$('#plan-load');
   if(!file){msg.textContent='생산계획 파일을 선택하세요.';return}
   const selectedKind=$('#plan-sheet').value;button.disabled=true;msg.textContent=`${selectedKind} 시트를 읽고 있습니다…`;$('#plan-results').hidden=true;planData=null;
   try{const form=new FormData();form.append('file',file);form.append('plan_kind',selectedKind);const res=await fetch('/api/core-plan',{method:'POST',body:form});const data=await res.json();if(!res.ok)throw Error(data.detail||'계획을 불러오지 못했습니다.');
-    if($('#plan-file').files[0]!==file)return;planCache[selectedKind]=data;if($('#plan-sheet').value!==selectedKind)return;planData=data;$('#plan-search').value='';$('#plan-from').value='';$('#plan-to').value='';$('#plan-kind').value='계획';$('#plan-summary').textContent=`${data.sheet} · 읽기 ${data.load_seconds}초 · 추출 ${data.extract_seconds}초 · 품번을 누르면 BOM을 조회합니다.`;
+    if(sharedPlanFile!==file)return;planCache[selectedKind]=data;if($('#plan-sheet').value!==selectedKind)return;planData=data;$('#plan-search').value='';$('#plan-from').value='';$('#plan-to').value='';$('#plan-kind').value='계획';$('#plan-summary').textContent=`${data.sheet} · 읽기 ${data.load_seconds}초 · 추출 ${data.extract_seconds}초 · 품번을 누르면 BOM을 조회합니다.`;
     const s=data.settings, c=s.columns, label=k=>`${c[k]||'미발견'}${s.overrides.includes(k)?' (설정)':' (자동)'}`;
     $('#plan-settings').textContent=`설정: ${s.source} | 날짜 헤더 ${s.header_date_row}행 · 구분 ${s.header_kind_row}행 · 데이터 ${s.data_start_row}행부터 | CORE ${label('core_part_col')} · TANK ${label('tank_part_col')} · 완성 ${label('finish_part_col')}`;
     renderPlan();$('#plan-results').hidden=false;$('#plan-save').disabled=false;msg.textContent='미리보기입니다. 기준 계획으로 사용하려면 DB에 저장하세요.';
   }catch(e){msg.textContent=e.message}finally{button.disabled=false;if($('#plan-sheet').value!==selectedKind && !planCache[$('#plan-sheet').value]) $('#plan-load').click()}
 });
 $('#plan-save').addEventListener('click',async()=>{
-  const file=$('#plan-file').files[0],msg=$('#plan-message');if(!file)return;
+  const file=sharedPlanFile,msg=$('#plan-message');if(!file)return;
   const form=new FormData();form.append('file',file);form.append('save','true');form.append('plan_kind',$('#plan-sheet').value);$('#plan-save').disabled=true;msg.textContent='계획을 DB에 저장하고 있습니다…';
   try{const res=await fetch('/api/core-plan',{method:'POST',body:form}),data=await res.json();if(!res.ok)throw Error(data.detail||'저장하지 못했습니다.');planData=data;renderPlan();msg.textContent=`계획 버전 ${data.version.id} 저장 완료 · ${data.version.filename}`}
   catch(e){msg.textContent=e.message;$('#plan-save').disabled=false}
@@ -89,7 +95,7 @@ $('#plan-latest').addEventListener('click',async()=>{
     planData=data;$('#plan-search').value='';$('#plan-from').value='';$('#plan-to').value='';$('#plan-kind').value='계획';$('#plan-summary').textContent=`DB 기준 계획 ${data.version.filename} · 버전 ${data.version.id} · 품번을 누르면 BOM을 조회합니다.`;
     const s=data.settings,c=s.columns,label=k=>`${c[k]||'미발견'}${s.overrides.includes(k)?' (설정)':' (자동)'}`;
     $('#plan-settings').textContent=`설정: ${s.source} | 날짜 헤더 ${s.header_date_row}행 · 구분 ${s.header_kind_row}행 · 데이터 ${s.data_start_row}행부터 | CORE ${label('core_part_col')} · TANK ${label('tank_part_col')} · 완성 ${label('finish_part_col')}`;
-    renderPlan();$('#plan-results').hidden=false;$('#plan-save').disabled=true;msg.textContent='저장된 최신 계획을 불러왔습니다.';
+    renderPlan();$('#plan-results').hidden=false;$('#plan-save').disabled=true;msg.textContent='DB 저장본 미리보기입니다. 작업지시 비교는 공통 생산계획 파일을 사용합니다.';
   }catch(e){msg.textContent=e.message}
 });
 
@@ -199,4 +205,4 @@ document.querySelectorAll('[data-compare-sort]').forEach(button=>button.addEvent
 $('#compare-body').addEventListener('click',e=>{const button=e.target.closest('.compare-basket-toggle');if(!button)return;const id=Number(button.closest('tr').dataset.item),item=comparisonData.items.find(x=>x.id===id);if(!item||!eligible(item))return;if(comparisonBasket.has(id))comparisonBasket.delete(id);else comparisonBasket.add(id);saveBasket();comparisonRender()});
 $('#compare-clear').addEventListener('click',()=>{comparisonBasket.clear();saveBasket();comparisonRender()});
 $('#compare-export').addEventListener('click',async()=>{if(!comparisonBasket.size){$('#compare-message').textContent='먼저 신규 작업지시를 담아주세요.';return}try{const res=await fetch('/api/comparisons/export',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({run_id:comparisonData.run.id,item_ids:[...comparisonBasket]})});if(!res.ok){const data=await res.json();throw Error(data.detail||'엑셀을 만들지 못했습니다.')}const url=URL.createObjectURL(await res.blob()),a=document.createElement('a');a.href=url;a.download='신규_작업지시.xlsx';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}catch(e){$('#compare-message').textContent=e.message}});
-$('#compare-run').addEventListener('click',async()=>{const plan=$('#compare-plan').files[0],mes=$('#compare-mes').files[0],day=$('#compare-date').value,msg=$('#compare-message'),button=$('#compare-run');if(!plan||!mes||!day){msg.textContent='두 엑셀 파일과 미달 기준일을 선택하세요.';return}const form=new FormData();form.append('plan_file',plan);form.append('mes_file',mes);form.append('base_date',day);button.disabled=true;msg.textContent='파일을 읽고 비교하고 있습니다…';try{const res=await fetch('/api/comparisons',{method:'POST',body:form}),data=await res.json();if(!res.ok)throw Error(data.detail||'비교하지 못했습니다.');await comparisonLoad();msg.textContent=`비교 ${data.count}건을 저장했습니다.`}catch(e){msg.textContent=e.message}finally{button.disabled=false}});
+$('#compare-run').addEventListener('click',async()=>{const plan=sharedPlanFile,mes=$('#compare-mes').files[0],day=$('#compare-date').value,msg=$('#compare-message'),button=$('#compare-run');if(!plan||!mes||!day){msg.textContent='공통 생산계획 파일, MES 작업지시 파일과 미달 기준일을 선택하세요.';return}const form=new FormData();form.append('plan_file',plan);form.append('mes_file',mes);form.append('base_date',day);button.disabled=true;msg.textContent='파일을 읽고 비교하고 있습니다…';try{const res=await fetch('/api/comparisons',{method:'POST',body:form}),data=await res.json();if(!res.ok)throw Error(data.detail||'비교하지 못했습니다.');await comparisonLoad();msg.textContent=`비교 ${data.count}건을 저장했습니다.`}catch(e){msg.textContent=e.message}finally{button.disabled=false}});
