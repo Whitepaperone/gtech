@@ -58,5 +58,25 @@ class ComparisonWebTests(unittest.TestCase):
         self.assertEqual(actuals.latest_plan('TANK')['sheet'], 'TANK')
         self.assertEqual(actuals.latest_plan('완성')['sheet'], '완성')
 
+    def test_exclusions_follow_unchanged_result_and_restore(self):
+        plan = pd.DataFrame([{'공정':'CORE','작업장명':'CORE조립','작업반명':'A','품번':'C1','날짜':'2026-11-25','구분':'계획','수량':5}])
+        mes = pd.DataFrame(columns=['공정','작업장명','작업반명','품번','날짜','지시량','실적량'])
+        def compare():
+            with patch.object(app, 'extract_plan_all', return_value=plan), patch.object(app, 'extract_mes', return_value=mes):
+                response = self.client.post('/api/comparisons', data={'base_date':'2026-11-25'}, files={'plan_file':('plan.xlsx',b'dummy'), 'mes_file':('mes.xlsx',b'dummy')})
+            self.assertEqual(response.status_code, 200, response.text)
+            return self.client.get('/api/comparisons/latest').json()
+        first = compare(); item = first['items'][0]
+        key = self.client.put(f"/api/comparisons/items/{item['id']}/exclude").json()['fingerprint']
+        self.assertTrue(self.client.get('/api/comparisons/latest').json()['items'][0]['excluded'])
+        self.assertEqual(self.client.post('/api/comparisons/export', json={'run_id':first['run']['id'],'item_ids':[item['id']]}).status_code,400)
+        same = compare(); self.assertTrue(same['items'][0]['excluded'])
+        plan.loc[0,'수량'] = 7
+        changed = compare(); self.assertFalse(changed['items'][0]['excluded'])
+        self.assertEqual(len(self.client.get('/api/comparisons/exclusions').json()),1)
+        self.assertEqual(self.client.delete(f'/api/comparisons/exclusions/{key}').status_code,200)
+        plan.loc[0,'수량'] = 5
+        self.assertFalse(compare()['items'][0]['excluded'])
+
 if __name__ == '__main__':
     unittest.main()

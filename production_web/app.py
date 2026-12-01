@@ -1,6 +1,7 @@
 """로컬 생산관리 시제품. 외부에 공개하지 않고 실행한다."""
 import base64
 import io
+import hashlib
 import json
 import math
 import sys
@@ -92,8 +93,42 @@ def comparison_latest():
         if not run:
             raise HTTPException(404, '저장된 비교 결과가 없습니다.')
         rows = db.execute('SELECT id,payload,status,note FROM comparison_items WHERE run_id=? ORDER BY id', (run[0],)).fetchall()
+        exclusions = {row[0] for row in db.execute('SELECT fingerprint FROM comparison_exclusions')}
     return {'run': {'id': run[0], 'plan_file': run[1], 'mes_file': run[2], 'base_date': run[3], 'created_at': run[4]},
-            'items': [{'id': row[0], 'data': json.loads(row[1]), 'status': row[2], 'note': row[3]} for row in rows]}
+            'items': [{'id': row[0], 'data': (item := json.loads(row[1])), 'status': row[2], 'note': row[3], 'excluded': comparison_fingerprint(item) in exclusions} for row in rows]}
+
+
+def comparison_fingerprint(item):
+    keys = ('품번', '날짜', '공정', '작업장명', '작업반명', '계획수량', '작업지시수량', 'MES실적수량', '미달수량', '1차판정', '판정', '상세')
+    canonical = json.dumps([item.get(key) for key in keys], ensure_ascii=False, separators=(',', ':'))
+    return hashlib.sha256(canonical.encode('utf-8')).hexdigest()
+
+
+@app.get('/api/comparisons/exclusions')
+def comparison_exclusions():
+    with closing(actuals.connect()) as db:
+        rows = db.execute('SELECT fingerprint,payload,created_at FROM comparison_exclusions ORDER BY created_at DESC').fetchall()
+    return [{'fingerprint': key, 'data': json.loads(payload), 'created_at': created} for key, payload, created in rows]
+
+
+@app.put('/api/comparisons/items/{item_id}/exclude')
+def comparison_exclude(item_id: int):
+    with closing(actuals.connect()) as db, db:
+        row = db.execute('SELECT payload FROM comparison_items WHERE id=?', (item_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, '비교 항목을 찾을 수 없습니다.')
+        item = json.loads(row[0]); key = comparison_fingerprint(item)
+        db.execute('INSERT OR IGNORE INTO comparison_exclusions(fingerprint,payload) VALUES (?,?)', (key, row[0]))
+    return {'fingerprint': key}
+
+
+@app.delete('/api/comparisons/exclusions/{fingerprint}')
+def comparison_restore(fingerprint: str):
+    with closing(actuals.connect()) as db, db:
+        cur = db.execute('DELETE FROM comparison_exclusions WHERE fingerprint=?', (fingerprint,))
+        if not cur.rowcount:
+            raise HTTPException(404, '제외 항목을 찾을 수 없습니다.')
+    return {'ok': True}
 
 
 class ComparisonStatus(BaseModel):
@@ -111,6 +146,7 @@ def comparison_export(selection: ComparisonExport):
     ids = list(dict.fromkeys(selection.item_ids))
     with closing(actuals.connect()) as db:
         rows = db.execute('SELECT id,payload FROM comparison_items WHERE run_id=?', (selection.run_id,)).fetchall()
+        exclusions = {row[0] for row in db.execute('SELECT fingerprint FROM comparison_exclusions')}
     items = {row[0]: json.loads(row[1]) for row in rows}
     if any(item_id not in items for item_id in ids):
         raise HTTPException(400, '비교 결과에 없는 항목이 있습니다. 다시 비교해 주세요.')
@@ -122,7 +158,7 @@ def comparison_export(selection: ComparisonExport):
             day = date.fromisoformat(str(item.get('날짜', ''))[:10])
         except (ValueError, TypeError):
             raise HTTPException(400, '날짜 또는 수량을 확인할 수 없습니다.')
-        if (item.get('판정') != '작업지시없음' or not item.get('작업장반확인') or
+        if (comparison_fingerprint(item) in exclusions or item.get('판정') != '작업지시없음' or not item.get('작업장반확인') or
                 float(item.get('MES실적수량') or 0) != 0 or float(item.get('작업지시수량') or 0) != 0 or
                 not math.isfinite(qty) or not qty > 0 or not all(str(item.get(k) or '').strip() for k in ('품번', '작업장명', '작업반명'))):
             raise HTTPException(400, '신규 작업지시로 안전하게 확인할 수 없는 항목이 포함되어 있습니다. 다시 비교해 주세요.')

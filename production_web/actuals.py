@@ -97,6 +97,7 @@ def connect():
     db.execute('CREATE TABLE IF NOT EXISTS actual_allocations (id INTEGER PRIMARY KEY, actual_id INTEGER NOT NULL REFERENCES actuals(id), plan_version_id INTEGER NOT NULL REFERENCES plan_versions(id), plan_row INTEGER NOT NULL, kind TEXT NOT NULL, target_date TEXT NOT NULL, quantity REAL NOT NULL CHECK(quantity > 0))')
     db.execute('CREATE TABLE IF NOT EXISTS comparison_runs (id INTEGER PRIMARY KEY, plan_file TEXT NOT NULL, mes_file TEXT NOT NULL, base_date TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)')
     db.execute("CREATE TABLE IF NOT EXISTS comparison_items (id INTEGER PRIMARY KEY, run_id INTEGER NOT NULL REFERENCES comparison_runs(id), payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT '확인 전', note TEXT NOT NULL DEFAULT '')")
+    db.execute("CREATE TABLE IF NOT EXISTS comparison_exclusions (fingerprint TEXT PRIMARY KEY, payload TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
     columns = {row[1] for row in db.execute('PRAGMA table_info(actuals)')}
     for name in ('actual_date', 'workcenter', 'team'):
         if name not in columns:
