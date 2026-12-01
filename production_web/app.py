@@ -1,6 +1,8 @@
 """로컬 생산관리 시제품. 외부에 공개하지 않고 실행한다."""
 import base64
+import io
 import json
+import math
 import sys
 import tempfile
 import time
@@ -10,7 +12,7 @@ from datetime import date
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -24,12 +26,21 @@ from common.LocalPaths import local_path
 from common.AppConstants import MES_SHEET_CONFIG, CONFIG, CONFIG_SOURCE, HEADER_DATE_ROW, HEADER_KIND_ROW, DATA_START_ROW
 from openpyxl.utils import get_column_letter, column_index_from_string
 from BOM.MES.MESBomLookup import read_lookup_db, search_parents, bom_tree
-from BOM.MES.MES import extract_plan_all, extract_mes, compare_work_orders
+from BOM.MES.MES import extract_plan_all, extract_mes, compare_work_orders, normalize_part_no
+from openpyxl import Workbook
 import pandas as pd
 import actuals
 
 app = FastAPI(title='생산관리 작업실')
 app.mount('/static', StaticFiles(directory=ROOT / 'static'), name='static')
+
+
+@app.middleware('http')
+async def refresh_static_files(request, call_next):
+    response = await call_next(request)
+    if request.url.path == '/' or request.url.path.startswith('/static/'):
+        response.headers['Cache-Control'] = 'no-store'
+    return response
 
 
 @app.post('/api/comparisons')
@@ -54,6 +65,16 @@ async def compare_upload(plan_file: UploadFile = File(...), mes_file: UploadFile
                 raise ValueError('추출된 생산계획이 없습니다. 시트와 추출 설정을 확인하세요.')
             result = compare_work_orders(plan, mes, today=base_date)
         records = json.loads(result.to_json(orient='records', date_format='iso', force_ascii=False))
+        plan_keys = plan[plan['구분'].fillna('').astype(str).str.strip() == '계획'].copy()
+        plan_keys['품번'] = plan_keys['품번'].apply(normalize_part_no)
+        plan_keys['날짜'] = pd.to_datetime(plan_keys['날짜'], errors='coerce').dt.strftime('%Y-%m-%d')
+        routes = defaultdict(set)
+        for row in plan_keys.to_dict('records'):
+            routes[(row['품번'], row['날짜'])].add(tuple('' if pd.isna(row.get(k)) else str(row.get(k)).strip() for k in ('작업장명', '작업반명')))
+        for record in records:
+            key = (record['품번'], str(record.get('날짜') or '')[:10])
+            choices = routes.get(key, set())
+            record['작업장반확인'] = len(choices) == 1 and all(next(iter(choices)))
         with closing(actuals.connect()) as db, db:
             run = db.execute('INSERT INTO comparison_runs(plan_file,mes_file,base_date) VALUES (?,?,?)', (Path(plan_file.filename).name, Path(mes_file.filename).name, base_date.isoformat())).lastrowid
             db.executemany('INSERT INTO comparison_items(run_id,payload) VALUES (?,?)', [(run, json.dumps(r, ensure_ascii=False)) for r in records])
@@ -78,6 +99,43 @@ def comparison_latest():
 class ComparisonStatus(BaseModel):
     status: str
     note: str = Field(default='', max_length=300)
+
+
+class ComparisonExport(BaseModel):
+    run_id: int
+    item_ids: list[int] = Field(min_length=1, max_length=10000)
+
+
+@app.post('/api/comparisons/export')
+def comparison_export(selection: ComparisonExport):
+    ids = list(dict.fromkeys(selection.item_ids))
+    with closing(actuals.connect()) as db:
+        rows = db.execute('SELECT id,payload FROM comparison_items WHERE run_id=?', (selection.run_id,)).fetchall()
+    items = {row[0]: json.loads(row[1]) for row in rows}
+    if any(item_id not in items for item_id in ids):
+        raise HTTPException(400, '비교 결과에 없는 항목이 있습니다. 다시 비교해 주세요.')
+    groups = defaultdict(float)
+    for item_id in ids:
+        item = items[item_id]
+        try:
+            qty = float(item.get('계획수량', 0))
+            day = date.fromisoformat(str(item.get('날짜', ''))[:10])
+        except (ValueError, TypeError):
+            raise HTTPException(400, '날짜 또는 수량을 확인할 수 없습니다.')
+        if (item.get('판정') != '작업지시없음' or not item.get('작업장반확인') or
+                float(item.get('MES실적수량') or 0) != 0 or float(item.get('작업지시수량') or 0) != 0 or
+                not math.isfinite(qty) or not qty > 0 or not all(str(item.get(k) or '').strip() for k in ('품번', '작업장명', '작업반명'))):
+            raise HTTPException(400, '신규 작업지시로 안전하게 확인할 수 없는 항목이 포함되어 있습니다. 다시 비교해 주세요.')
+        groups[(item['품번'], item['작업장명'], item['작업반명'], day)] += qty
+    days = sorted({key[3] for key in groups})
+    workbook = Workbook(); sheet = workbook.active; sheet.title = '작업지시'
+    sheet.append(['품번', '작업장', '작업반명', *days])
+    for cell in list(sheet.rows)[0][3:]: cell.number_format = 'yyyy-mm-dd'
+    for part, workshop, team in sorted({key[:3] for key in groups}):
+        sheet.append([part, workshop, team, *[groups.get((part, workshop, team, day)) for day in days]])
+        for cell in sheet[sheet.max_row][:3]: cell.data_type = 's'
+    output = io.BytesIO(); workbook.save(output); output.seek(0)
+    return StreamingResponse(output, media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', headers={'Content-Disposition': 'attachment; filename="work_orders.xlsx"'})
 
 
 @app.put('/api/comparisons/items/{item_id}')

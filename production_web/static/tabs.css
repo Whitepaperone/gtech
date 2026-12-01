@@ -1,0 +1,3 @@
+.plan-tabs { display:flex; gap:8px; flex-wrap:wrap; margin:0 0 18px }
+.plan-tabs .active { background:#285c48; color:#fff }
+.plan-tabs button { min-width:88px }

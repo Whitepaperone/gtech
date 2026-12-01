@@ -40,9 +40,18 @@ $('#core-plan h2').textContent='생산계획 조회';
 $('#core-plan .intro p').textContent='생산계획 파일에서 선택한 공정의 계획·실적·미달을 읽어옵니다. 원본 파일은 수정하지 않습니다.';
 $('#plan-results h3').textContent='공정별 생산계획';
 $('#plan-file').closest('.plan-input').insertAdjacentHTML('beforebegin','<div class="field"><label for="plan-sheet">생산계획 시트</label><select id="plan-sheet"><option value="CORE">CORE</option><option value="TANK">TANK</option><option value="완성">완성</option></select></div>');
-$('#plan-sheet').addEventListener('change',()=>{$('#plan-save').disabled=true;$('#plan-results').hidden=true;planData=null});
+$('#plan-sheet').closest('.field').hidden=true;
+$('#plan-file').closest('.plan-input').insertAdjacentHTML('beforebegin','<div class="plan-tabs" role="tablist" aria-label="생산계획 공정"><button type="button" class="secondary active" data-plan-tab="CORE">CORE</button> <button type="button" class="secondary" data-plan-tab="TANK">TANK</button> <button type="button" class="secondary" data-plan-tab="완성">완성</button></div>');
+const planCache = {};
+document.querySelectorAll('[data-plan-tab]').forEach(tab=>tab.addEventListener('click',()=>{
+  const kind=tab.dataset.planTab; $('#plan-sheet').value=kind;
+  document.querySelectorAll('[data-plan-tab]').forEach(x=>x.classList.toggle('active',x===tab));
+  if(planCache[kind]){planData=planCache[kind];$('#plan-summary').textContent=`${planData.sheet} · 품번을 누르면 BOM을 조회합니다.`;$('#plan-settings').textContent='상세 설정은 이 공정을 다시 불러오면 표시됩니다.';$('#plan-results').hidden=false;$('#plan-save').disabled=false;renderPlan()}
+  else if($('#plan-file').files[0]) $('#plan-load').click();
+  else {planData=null;$('#plan-results').hidden=true;$('#plan-save').disabled=true;$('#plan-message').textContent='파일을 선택한 후 계획 불러오기를 누르세요.'}
+}));
 $('#plan-load').insertAdjacentHTML('afterend',' <button id="plan-save" class="secondary" disabled>이 계획을 DB에 저장</button> <button id="plan-latest" class="secondary">저장된 계획 불러오기</button>');
-$('#plan-file').addEventListener('change',()=>{$('#plan-save').disabled=true});
+$('#plan-file').addEventListener('change',()=>{for(const key of Object.keys(planCache))delete planCache[key];planData=null;$('#plan-results').hidden=true;$('#plan-save').disabled=true});
 $('#plan-search').closest('.field').insertAdjacentHTML('afterend', '<div class="field"><label for="plan-kind">조회 구분</label><select id="plan-kind"><option value="계획">계획</option><option value="실적">실적</option><option value="미달">미달</option></select></div>');
 function renderPlan(){
   if(!planData)return;
@@ -59,13 +68,13 @@ function renderPlan(){
 $('#plan-load').addEventListener('click',async()=>{
   const file=$('#plan-file').files[0], msg=$('#plan-message'), button=$('#plan-load');
   if(!file){msg.textContent='생산계획 파일을 선택하세요.';return}
-  button.disabled=true;msg.textContent=`${$('#plan-sheet').value} 시트를 읽고 있습니다…`;$('#plan-results').hidden=true;planData=null;
-  try{const form=new FormData();form.append('file',file);form.append('plan_kind',$('#plan-sheet').value);const res=await fetch('/api/core-plan',{method:'POST',body:form});const data=await res.json();if(!res.ok)throw Error(data.detail||'계획을 불러오지 못했습니다.');
-    planData=data;$('#plan-search').value='';$('#plan-from').value='';$('#plan-to').value='';$('#plan-kind').value='계획';$('#plan-summary').textContent=`${data.sheet} · 읽기 ${data.load_seconds}초 · 추출 ${data.extract_seconds}초 · 품번을 누르면 BOM을 조회합니다.`;
+  const selectedKind=$('#plan-sheet').value;button.disabled=true;msg.textContent=`${selectedKind} 시트를 읽고 있습니다…`;$('#plan-results').hidden=true;planData=null;
+  try{const form=new FormData();form.append('file',file);form.append('plan_kind',selectedKind);const res=await fetch('/api/core-plan',{method:'POST',body:form});const data=await res.json();if(!res.ok)throw Error(data.detail||'계획을 불러오지 못했습니다.');
+    if($('#plan-file').files[0]!==file)return;planCache[selectedKind]=data;if($('#plan-sheet').value!==selectedKind)return;planData=data;$('#plan-search').value='';$('#plan-from').value='';$('#plan-to').value='';$('#plan-kind').value='계획';$('#plan-summary').textContent=`${data.sheet} · 읽기 ${data.load_seconds}초 · 추출 ${data.extract_seconds}초 · 품번을 누르면 BOM을 조회합니다.`;
     const s=data.settings, c=s.columns, label=k=>`${c[k]||'미발견'}${s.overrides.includes(k)?' (설정)':' (자동)'}`;
     $('#plan-settings').textContent=`설정: ${s.source} | 날짜 헤더 ${s.header_date_row}행 · 구분 ${s.header_kind_row}행 · 데이터 ${s.data_start_row}행부터 | CORE ${label('core_part_col')} · TANK ${label('tank_part_col')} · 완성 ${label('finish_part_col')}`;
     renderPlan();$('#plan-results').hidden=false;$('#plan-save').disabled=false;msg.textContent='미리보기입니다. 기준 계획으로 사용하려면 DB에 저장하세요.';
-  }catch(e){msg.textContent=e.message}finally{button.disabled=false}
+  }catch(e){msg.textContent=e.message}finally{button.disabled=false;if($('#plan-sheet').value!==selectedKind && !planCache[$('#plan-sheet').value]) $('#plan-load').click()}
 });
 $('#plan-save').addEventListener('click',async()=>{
   const file=$('#plan-file').files[0],msg=$('#plan-message');if(!file)return;
@@ -158,16 +167,29 @@ $('#actual-save').addEventListener('click',async()=>{
 });
 
 let comparisonData=null;
+let comparisonBasket=new Set();
+$('#compare-status-filter').closest('.field').insertAdjacentHTML('afterend',`<div class="field"><label for="compare-from">시작일</label><input type="date" id="compare-from"></div><div class="field"><label for="compare-to">종료일</label><input type="date" id="compare-to"></div><div class="field"><label for="compare-sort">정렬</label><select id="compare-sort"><option value="date">날짜순</option><option value="part">품번순</option></select></div>`);
+$('#compare-count').insertAdjacentHTML('afterend','<p><button id="compare-export" class="primary compact">담은 신규 작지 엑셀 다운로드</button> <button id="compare-clear" class="secondary">담은 항목 비우기</button> <span id="compare-basket-count"></span></p><p>담기는 현재 비교 결과에서 작지가 없고 실적이 없는 항목만 가능합니다. 계획이 바뀌었을 수 있으므로 업로드 전 MES에서 다시 확인하세요. 담은 항목은 현재 브라우저에 보관됩니다.</p>');
+document.querySelector('#compare-results thead tr').insertAdjacentHTML('beforeend','<th>신규 작지 담기</th>');
+function saveBasket(){if(comparisonData)localStorage.setItem(`comparison-basket-${comparisonData.run.id}`,JSON.stringify([...comparisonBasket]))}
+function eligible(item){const r=item.data;return r['판정']==='작업지시없음' && r['작업장반확인']===true && Number(r['작업지시수량'])===0 && Number(r['MES실적수량'])===0 && Number(r['계획수량'])>0}
 const todayLocal=new Date();$('#compare-date').value=`${todayLocal.getFullYear()}-${String(todayLocal.getMonth()+1).padStart(2,'0')}-${String(todayLocal.getDate()).padStart(2,'0')}`;
 function comparisonRender(){
   if(!comparisonData)return;
   const query=$('#compare-search').value.trim().toUpperCase(), filter=$('#compare-filter').value, status=$('#compare-status-filter').value;
-  const list=comparisonData.items.filter(item=>String(item.data['품번']||'').toUpperCase().includes(query) && (filter==='all'||!String(item.data['판정']||'').startsWith('작업지시일치')) && (status==='all'||item.status===status));
+  const from=$('#compare-from').value,to=$('#compare-to').value,sort=$('#compare-sort').value;
+  if(from && to && from>to){$('#compare-count').textContent='시작일이 종료일보다 늦습니다.';$('#compare-body').innerHTML='';return}
+  const list=comparisonData.items.filter(item=>{const day=String(item.data['날짜']||'').slice(0,10);return (!from||day>=from)&&(!to||day<=to)&&String(item.data['품번']||'').toUpperCase().includes(query) && (filter==='all'||!String(item.data['판정']||'').startsWith('작업지시일치')) && (status==='all'||item.status===status)});
+  list.sort((a,b)=>{const ap=String(a.data['품번']||''),bp=String(b.data['품번']||''),ad=String(a.data['날짜']||''),bd=String(b.data['날짜']||'');return sort==='part'?ap.localeCompare(bp,'ko',{numeric:true})||ad.localeCompare(bd):ad.localeCompare(bd)||ap.localeCompare(bp,'ko',{numeric:true})});
   $('#compare-count').textContent=`${list.length}건 검색 · 처음 300건 표시`;
-  $('#compare-body').innerHTML=list.slice(0,300).map(item=>{const r=item.data;let candidate='확인';const judgment=String(r['판정']||'');if(Number(r['MES실적수량'])>0&&!judgment.startsWith('작업지시일치'))candidate='실적 있어 수동 확인';else if(judgment==='작업지시없음')candidate='신규 검토';else if(['작업지시부족','작업지시과다'].includes(judgment))candidate='수량 변경 검토';else if(['작업지시잔존','해당날짜_계획없는데작업지시있음'].includes(judgment))candidate='날짜·삭제 검토';else if(judgment.startsWith('작업지시일치'))candidate='일치';return `<tr data-item="${item.id}"><td>${esc(String(r['날짜']||'').slice(0,10))}</td><td>${esc(r['품번'])}</td><td>${esc(r['공정'])}</td><td>${esc(r['계획수량'])}</td><td>${esc(r['작업지시수량'])}</td><td>${esc(r['MES실적수량'])}</td><td>${esc(candidate)}</td><td>${esc(r['판정'])}</td><td>${esc(r['상세'])}</td><td><select class="compare-item-status">${['확인 전','처리 완료','보류'].map(s=>`<option ${s===item.status?'selected':''}>${esc(s)}</option>`).join('')}</select></td><td><input class="compare-item-note" maxlength="300" value="${esc(item.note)}"></td><td><button class="secondary compare-item-save">저장</button></td></tr>`}).join('')||'<tr><td colspan="12">표시할 항목이 없습니다.</td></tr>';
+  $('#compare-basket-count').textContent=`${comparisonBasket.size}건 담김`;
+  $('#compare-body').innerHTML=list.slice(0,300).map(item=>{const r=item.data;let candidate='확인';const judgment=String(r['판정']||'');if(Number(r['MES실적수량'])>0&&!judgment.startsWith('작업지시일치'))candidate='실적 있어 수동 확인';else if(judgment==='작업지시없음')candidate=eligible(item)?'신규 검토':'작업장·작업반 확인';else if(['작업지시부족','작업지시과다'].includes(judgment))candidate='수량 변경 검토';else if(['작업지시잔존','해당날짜_계획없는데작업지시있음'].includes(judgment))candidate='날짜·삭제 검토';else if(judgment.startsWith('작업지시일치'))candidate='일치';return `<tr data-item="${item.id}"><td>${esc(String(r['날짜']||'').slice(0,10))}</td><td>${esc(r['품번'])}</td><td>${esc(r['공정'])}</td><td>${esc(r['계획수량'])}</td><td>${esc(r['작업지시수량'])}</td><td>${esc(r['MES실적수량'])}</td><td>${esc(candidate)}</td><td>${esc(r['판정'])}</td><td>${esc(r['상세'])}</td><td><select class="compare-item-status">${['확인 전','처리 완료','보류'].map(s=>`<option ${s===item.status?'selected':''}>${esc(s)}</option>`).join('')}</select></td><td><input class="compare-item-note" maxlength="300" value="${esc(item.note)}"></td><td><button class="secondary compare-item-save">상태 저장</button></td><td>${eligible(item)?`<button class="secondary compare-basket-toggle">${comparisonBasket.has(item.id)?'담기 취소':'담기'}</button>`:'—'}</td></tr>`}).join('')||'<tr><td colspan="13">표시할 항목이 없습니다.</td></tr>';
 }
-async function comparisonLoad(){const res=await fetch('/api/comparisons/latest'),data=await res.json();if(!res.ok)throw Error(data.detail||'결과를 불러오지 못했습니다.');comparisonData=data;$('#compare-info').textContent=`비교 ${data.run.id} · 기준일 ${data.run.base_date} · 계획 ${data.run.plan_file} · MES ${data.run.mes_file}`;$('#compare-results').hidden=false;comparisonRender()}
+async function comparisonLoad(){const res=await fetch('/api/comparisons/latest'),data=await res.json();if(!res.ok)throw Error(data.detail||'결과를 불러오지 못했습니다.');comparisonData=data;try{comparisonBasket=new Set(JSON.parse(localStorage.getItem(`comparison-basket-${data.run.id}`)||'[]'))}catch{comparisonBasket=new Set()}$('#compare-info').textContent=`비교 ${data.run.id} · 기준일 ${data.run.base_date} · 계획 ${data.run.plan_file} · MES ${data.run.mes_file}`;$('#compare-results').hidden=false;comparisonRender()}
 $('#compare-latest').addEventListener('click',async()=>{try{await comparisonLoad();$('#compare-message').textContent='';}catch(e){$('#compare-message').textContent=e.message}});
-['compare-search','compare-filter','compare-status-filter'].forEach(id=>document.getElementById(id).addEventListener('input',comparisonRender));
+['compare-search','compare-filter','compare-status-filter','compare-from','compare-to','compare-sort'].forEach(id=>document.getElementById(id).addEventListener('input',comparisonRender));
+$('#compare-body').addEventListener('click',e=>{const button=e.target.closest('.compare-basket-toggle');if(!button)return;const id=Number(button.closest('tr').dataset.item),item=comparisonData.items.find(x=>x.id===id);if(!item||!eligible(item))return;if(comparisonBasket.has(id))comparisonBasket.delete(id);else comparisonBasket.add(id);saveBasket();comparisonRender()});
+$('#compare-clear').addEventListener('click',()=>{comparisonBasket.clear();saveBasket();comparisonRender()});
+$('#compare-export').addEventListener('click',async()=>{if(!comparisonBasket.size){$('#compare-message').textContent='먼저 신규 작업지시를 담아주세요.';return}try{const res=await fetch('/api/comparisons/export',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({run_id:comparisonData.run.id,item_ids:[...comparisonBasket]})});if(!res.ok){const data=await res.json();throw Error(data.detail||'엑셀을 만들지 못했습니다.')}const url=URL.createObjectURL(await res.blob()),a=document.createElement('a');a.href=url;a.download='신규_작업지시.xlsx';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}catch(e){$('#compare-message').textContent=e.message}});
 $('#compare-run').addEventListener('click',async()=>{const plan=$('#compare-plan').files[0],mes=$('#compare-mes').files[0],day=$('#compare-date').value,msg=$('#compare-message'),button=$('#compare-run');if(!plan||!mes||!day){msg.textContent='두 엑셀 파일과 미달 기준일을 선택하세요.';return}const form=new FormData();form.append('plan_file',plan);form.append('mes_file',mes);form.append('base_date',day);button.disabled=true;msg.textContent='파일을 읽고 비교하고 있습니다…';try{const res=await fetch('/api/comparisons',{method:'POST',body:form}),data=await res.json();if(!res.ok)throw Error(data.detail||'비교하지 못했습니다.');await comparisonLoad();msg.textContent=`비교 ${data.count}건을 저장했습니다.`}catch(e){msg.textContent=e.message}finally{button.disabled=false}});
 $('#compare-body').addEventListener('click',async e=>{const button=e.target.closest('.compare-item-save');if(!button)return;const tr=button.closest('tr'),id=Number(tr.dataset.item),status=tr.querySelector('.compare-item-status').value,note=tr.querySelector('.compare-item-note').value;button.disabled=true;try{const res=await fetch(`/api/comparisons/items/${id}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({status,note})});if(!res.ok)throw Error('처리 상태를 저장하지 못했습니다.');const item=comparisonData.items.find(x=>x.id===id);item.status=status;item.note=note;$('#compare-message').textContent='처리 상태를 저장했습니다.';comparisonRender()}catch(err){$('#compare-message').textContent=err.message}finally{button.disabled=false}});
