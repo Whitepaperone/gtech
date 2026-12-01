@@ -2,8 +2,20 @@
 .plan-tabs .active { background:#285c48; color:#fff }
 .plan-tabs button { min-width:88px }
 #compare-results td:last-child button.compare-basket-toggle { border:1px solid #a6c8b4; background:#eaf4eb; color:#245841; padding:7px 12px; font-weight:700; border-radius:6px }
-.comparison-multi { position:relative; min-width:150px }
-.comparison-multi summary { cursor:pointer; padding:10px; border:1px solid #dbe5dc; border-radius:8px; background:white }
-.comparison-multi div { position:absolute; z-index:10; min-width:220px; max-height:250px; overflow:auto; padding:8px; background:white; border:1px solid #dbe5dc; box-shadow:0 5px 18px #0002 }
+.comparison-multi { display:inline-block; vertical-align:middle }
+.comparison-multi summary { display:inline-flex; align-items:center; justify-content:center; cursor:pointer; width:25px; height:25px; border:1px solid #cbded3; border-radius:5px; background:#f5faf6; font-size:0; list-style:none }
+.comparison-multi summary::-webkit-details-marker { display:none }
+.comparison-multi summary::after { content:'▾'; font-size:13px; color:#315b48 }
+.comparison-multi.has-selection summary { background:#285c48 }
+.comparison-multi.has-selection summary::after { color:white }
+.comparison-multi div { position:fixed; z-index:100; width:230px; max-height:250px; overflow:auto; padding:8px; background:white; border:1px solid #dbe5dc; border-radius:8px; box-shadow:0 5px 18px #0002 }
 .comparison-multi div label { display:flex; align-items:center; gap:6px; margin:4px 0; font-weight:400; white-space:nowrap }
 .comparison-multi div input { width:auto; margin:0 }
+.comparison-inputs { display:flex; flex-direction:column; gap:0 }
+.comparison-inputs > .field { margin:8px 0 }
+.comparison-inputs .shared-plan-label { margin:6px 0 0 }
+.comparison-date-row { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px }
+.comparison-result-filters { grid-template-columns:minmax(180px,2fr) minmax(160px,1fr) minmax(200px,1fr); align-items:end }
+.comparison-result-filters .field { margin:10px 0 }
+.comparison-result-filters .comparison-from { grid-column:1 / -1; grid-row:2; max-width:220px }
+@media(max-width:760px) { .comparison-result-filters { grid-template-columns:1fr } .comparison-result-filters .comparison-from { grid-column:auto; grid-row:auto } }
