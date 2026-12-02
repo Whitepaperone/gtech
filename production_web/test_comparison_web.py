@@ -58,6 +58,16 @@ class ComparisonWebTests(unittest.TestCase):
         self.assertEqual(actuals.latest_plan('TANK')['sheet'], 'TANK')
         self.assertEqual(actuals.latest_plan('완성')['sheet'], '완성')
 
+    def test_prior_month_orders_match_only_within_shortage_window(self):
+        plan = pd.DataFrame([{'공정':'CORE','작업장명':'CORE조립','작업반명':'A','품번':'C1','날짜':'2026-12-02','구분':'미달','수량':5}])
+        mes = pd.DataFrame([{'공정':'CORE','작업장명':'CORE조립','작업반명':'A','품번':'C1','날짜':day,'지시량':qty,'실적량':0} for day,qty in [('2026-10-31',2),('2026-11-30',5)]])
+        rows = app.compare_work_orders(plan,mes,today='2026-12-02').set_index('날짜')
+        self.assertEqual(rows.loc[pd.Timestamp('2026-11-30'),'판정'], '작업지시일치')
+        self.assertEqual(rows.loc[pd.Timestamp('2026-10-31'),'판정'], '해당날짜_계획없는데작업지시있음')
+        mes.loc[1,'실적량'] = 1
+        rows = app.compare_work_orders(plan,mes,today='2026-12-02').set_index('날짜')
+        self.assertEqual(rows.loc[pd.Timestamp('2026-11-30'),'판정'], 'MES실적있음_수동확인')
+
     def test_exclusions_follow_unchanged_result_and_restore(self):
         plan = pd.DataFrame([{'공정':'CORE','작업장명':'CORE조립','작업반명':'A','품번':'C1','날짜':'2026-11-25','구분':'계획','수량':5}])
         mes = pd.DataFrame(columns=['공정','작업장명','작업반명','품번','날짜','지시량','실적량'])

@@ -355,9 +355,8 @@ def compare_work_orders(
     # 전월 작업지시와 이번 달 신규 작업지시가 함께 남아 있는 경우도
     # 현재 미달 한 번으로 판단할 수 있다.
     outstanding_totals = {}
+    previous_month = base_date.replace(day=1) - pd.offsets.MonthBegin(1)
     if shortage_map and not mes.empty:
-        this_month = base_date.replace(day=1)
-        previous_month = this_month - pd.offsets.MonthBegin(1)
         through_yesterday = mes[
             (mes["날짜"] >= previous_month) & (mes["날짜"] < base_date)
         ]
@@ -435,7 +434,7 @@ def compare_work_orders(
         )
         outstanding = outstanding_totals.get(row.품번)
         is_past_mes_only = (
-            row.날짜 < base_date
+            previous_month <= row.날짜 < base_date
             and plan_qty == 0
             and work_qty != 0
             and has_current_shortage
