@@ -44,10 +44,48 @@ async def refresh_static_files(request, call_next):
     return response
 
 
+@app.post('/api/shared-plans')
+async def register_shared_plan(file: UploadFile = File(...)):
+    suffix = Path(file.filename or '').suffix.lower()
+    if suffix not in ('.xlsx', '.xlsm'):
+        raise HTTPException(400, '생산계획은 xlsx 또는 xlsm 파일이어야 합니다.')
+    content = await file.read(30 * 1024 * 1024 + 1)
+    if len(content) > 30 * 1024 * 1024:
+        raise HTTPException(400, '생산계획 파일은 30MB 이하여야 합니다.')
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / ('plan' + suffix); path.write_bytes(content)
+            plan = extract_plan_all(str(path), use_calamine=True)
+        if plan.empty:
+            raise ValueError('추출된 생산계획이 없습니다. 시트와 추출 설정을 확인하세요.')
+        normalized = plan.to_json(orient='records', date_format='iso', force_ascii=False)
+        views = {}
+        for kind in ('CORE', 'TANK', '완성'):
+            views[kind] = await core_plan(file=UploadFile(file=io.BytesIO(content), filename=file.filename), save=False, plan_kind=kind)
+        with closing(actuals.connect()) as db, db:
+            plan_id = db.execute('INSERT INTO shared_plan_files(filename,file_hash,views,normalized) VALUES (?,?,?,?)', (Path(file.filename).name, actuals.digest(content), json.dumps(views, ensure_ascii=False, allow_nan=False), normalized)).lastrowid
+        return {'id': plan_id, 'filename': Path(file.filename).name, 'rows': len(plan)}
+    except HTTPException:
+        raise
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(400, '생산계획 파일을 읽지 못했습니다. 시트와 형식을 확인해 주세요.') from exc
+
+
+@app.get('/api/shared-plans')
+def shared_plans():
+    with closing(actuals.connect()) as db:
+        rows = db.execute('SELECT id,filename,created_at FROM shared_plan_files ORDER BY id DESC').fetchall()
+    return [{'id': row[0], 'filename': row[1], 'created_at': row[2]} for row in rows]
+
+
 @app.post('/api/comparisons')
-async def compare_upload(plan_file: UploadFile = File(...), mes_file: UploadFile = File(...), base_date: date = Form(...)):
+async def compare_upload(mes_file: UploadFile = File(...), base_date: date = Form(...), plan_file: UploadFile | None = File(None), plan_id: int | None = Form(None)):
     uploads = []
-    for file in (plan_file, mes_file):
+    if plan_file is None and plan_id is None:
+        raise HTTPException(400, '저장된 생산계획을 선택해 주세요.')
+    for file in ([plan_file] if plan_file is not None else []) + [mes_file]:
         suffix = Path(file.filename or '').suffix.lower()
         if suffix not in ('.xlsx', '.xlsm'):
             raise HTTPException(400, '생산계획과 MES 작업지시는 xlsx 또는 xlsm 파일이어야 합니다.')
@@ -57,10 +95,16 @@ async def compare_upload(plan_file: UploadFile = File(...), mes_file: UploadFile
         uploads.append((suffix, content))
     try:
         with tempfile.TemporaryDirectory() as tmp:
-            plan_path = Path(tmp) / ('plan' + uploads[0][0])
-            mes_path = Path(tmp) / ('mes' + uploads[1][0])
-            plan_path.write_bytes(uploads[0][1]); mes_path.write_bytes(uploads[1][1])
-            plan = extract_plan_all(str(plan_path), use_calamine=True)
+            mes_path = Path(tmp) / ('mes' + uploads[-1][0]); mes_path.write_bytes(uploads[-1][1])
+            if plan_file is not None:
+                plan_path = Path(tmp) / ('plan' + uploads[0][0]); plan_path.write_bytes(uploads[0][1])
+                plan = extract_plan_all(str(plan_path), use_calamine=True); plan_filename = Path(plan_file.filename).name
+            else:
+                with closing(actuals.connect()) as db:
+                    saved = db.execute('SELECT filename,normalized FROM shared_plan_files WHERE id=?', (plan_id,)).fetchone()
+                if not saved:
+                    raise HTTPException(404, '저장된 생산계획을 찾을 수 없습니다.')
+                plan = pd.DataFrame(json.loads(saved[1])); plan_filename = f'{saved[0]} (공통계획 #{plan_id})'
             mes = extract_mes(str(mes_path))
             if plan.empty:
                 raise ValueError('추출된 생산계획이 없습니다. 시트와 추출 설정을 확인하세요.')
@@ -77,9 +121,11 @@ async def compare_upload(plan_file: UploadFile = File(...), mes_file: UploadFile
             choices = routes.get(key, set())
             record['작업장반확인'] = len(choices) == 1 and all(next(iter(choices)))
         with closing(actuals.connect()) as db, db:
-            run = db.execute('INSERT INTO comparison_runs(plan_file,mes_file,base_date) VALUES (?,?,?)', (Path(plan_file.filename).name, Path(mes_file.filename).name, base_date.isoformat())).lastrowid
+            run = db.execute('INSERT INTO comparison_runs(plan_file,mes_file,base_date) VALUES (?,?,?)', (plan_filename, Path(mes_file.filename).name, base_date.isoformat())).lastrowid
             db.executemany('INSERT INTO comparison_items(run_id,payload) VALUES (?,?)', [(run, json.dumps(r, ensure_ascii=False)) for r in records])
         return {'run_id': run, 'count': len(records)}
+    except HTTPException:
+        raise
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(400, str(exc)) from exc
     except Exception as exc:
@@ -354,6 +400,18 @@ async def core_plan(file: UploadFile = File(...), save: bool = Form(False), plan
         raise HTTPException(400, str(exc)) from exc
     except Exception as exc:
         raise HTTPException(400, f'{plan_kind} 계획을 읽지 못했습니다. 파일과 시트 형식을 확인해 주세요.') from exc
+
+
+@app.get('/api/shared-plans/{plan_id}/view')
+async def shared_plan_view(plan_id: int, plan_kind: str = 'CORE'):
+    with closing(actuals.connect()) as db:
+        row = db.execute('SELECT views FROM shared_plan_files WHERE id=?', (plan_id,)).fetchone()
+    if not row:
+        raise HTTPException(404, '저장된 생산계획을 찾을 수 없습니다.')
+    views = json.loads(row[0])
+    if plan_kind not in views:
+        raise HTTPException(404, '저장된 공정을 찾을 수 없습니다.')
+    return views[plan_kind]
 
 
 @app.get('/api/core-plan/latest')

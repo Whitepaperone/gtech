@@ -51,6 +51,35 @@ class ComparisonWebTests(unittest.TestCase):
         self.assertFalse(item['data']['작업장반확인'])
         self.assertEqual(self.client.post('/api/comparisons/export', json={'run_id':latest['run']['id'], 'item_ids':[item['id']]}).status_code, 400)
 
+    def test_register_plan_and_compare_from_db(self):
+        plan = pd.DataFrame([{'공정':'CORE','작업장명':'CORE조립','작업반명':'A','품번':'C1','날짜':pd.Timestamp('2026-11-25'),'구분':'계획','수량':5}])
+        mes = pd.DataFrame(columns=['공정','작업장명','작업반명','품번','날짜','지시량','실적량'])
+        async def fake_view(file, save, plan_kind):
+            return {'sheet':plan_kind, 'plan_kind':plan_kind, 'rows':[{'part': 'C1'}]}
+        with patch.object(app, 'extract_plan_all', return_value=plan), patch.object(app, 'core_plan', side_effect=fake_view):
+            response = self.client.post('/api/shared-plans', files={'file':('plan.xlsx',b'dummy')})
+        self.assertEqual(response.status_code, 200, response.text)
+        plan_id = response.json()['id']
+        self.assertEqual(self.client.get('/api/shared-plans').json()[0]['id'],plan_id)
+        self.assertEqual(self.client.get(f'/api/shared-plans/{plan_id}/view?plan_kind=TANK').json()['sheet'],'TANK')
+        with patch.object(app, 'extract_mes', return_value=mes), patch.object(app, 'extract_plan_all', side_effect=AssertionError('DB 계획을 다시 추출하면 안 됨')):
+            result = self.client.post('/api/comparisons', data={'base_date':'2026-11-25','plan_id':str(plan_id)}, files={'mes_file':('mes.xlsx',b'dummy')})
+        self.assertEqual(result.status_code, 200, result.text)
+        latest = self.client.get('/api/comparisons/latest').json()
+        self.assertIn(f'공통계획 #{plan_id}',latest['run']['plan_file'])
+        self.assertEqual(latest['items'][0]['data']['판정'],'작업지시없음')
+        with patch.object(app, 'extract_mes', return_value=mes):
+            missing = self.client.post('/api/comparisons', data={'base_date':'2026-11-25','plan_id':'9999'}, files={'mes_file':('mes.xlsx',b'dummy')})
+        self.assertEqual(missing.status_code,404)
+        async def failed_view(file, save, plan_kind):
+            if plan_kind == 'TANK':
+                raise ValueError('TANK 시트 오류')
+            return {'sheet':plan_kind, 'rows':[{'part':'C1'}]}
+        with patch.object(app, 'extract_plan_all', return_value=plan), patch.object(app, 'core_plan', side_effect=failed_view):
+            failed = self.client.post('/api/shared-plans', files={'file':('broken.xlsx',b'dummy')})
+        self.assertEqual(failed.status_code,400)
+        self.assertEqual([p['id'] for p in self.client.get('/api/shared-plans').json()], [plan_id])
+
     def test_plan_versions_are_separated_by_process(self):
         for kind in ('CORE', 'TANK', '완성'):
             actuals.save_plan('plan.xlsx', 'hash', {'sheet':kind,'plan_kind':kind,'rows':[{'core':'C'}]})
