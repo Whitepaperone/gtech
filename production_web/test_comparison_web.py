@@ -9,9 +9,18 @@ from fastapi.testclient import TestClient
 import actuals
 import app
 from openpyxl import load_workbook
+from plan.ExtractPlan import map_workcenter_and_team
 
 
 class ComparisonWebTests(unittest.TestCase):
+    def test_accessory_team_in_comparison(self):
+        self.assertEqual(map_workcenter_and_team('액세사리 & HEAT SCREEN'), ('출하-액세사리','출하-액세사리'))
+        plan = pd.DataFrame([{'공정':'완성','작업장명':'출하-액세사리','작업반명':'출하-액세사리','품번':'A1','날짜':'2026-11-25','구분':'계획','수량':5}])
+        mes = pd.DataFrame(columns=['공정','작업장명','작업반명','품번','날짜','지시량','실적량'])
+        result = app.compare_work_orders(plan,mes,today='2026-11-25').iloc[0]
+        self.assertEqual(result['작업반명'],'출하-액세사리')
+        self.assertEqual(result['판정'],'작업지시없음')
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.old = actuals.DB_PATH
