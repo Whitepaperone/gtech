@@ -105,6 +105,13 @@ class ComparisonWebTests(unittest.TestCase):
         mes.loc[1,'실적량'] = 1
         rows = app.compare_work_orders(plan,mes,today='2026-12-02').set_index('날짜')
         self.assertEqual(rows.loc[pd.Timestamp('2026-11-30'),'판정'], 'MES실적있음_수동확인')
+        mes.loc[1,'지시량'] = 6
+        rows = app.compare_work_orders(plan,mes,today='2026-12-02').set_index('날짜')
+        self.assertEqual(rows.loc[pd.Timestamp('2026-11-30'),'판정'], '작업지시일치')
+        # 기준일 당일과 전월보다 오래된 작지는 잔량 합계에 넣지 않는다.
+        mes.loc[len(mes)] = {'공정':'CORE','작업장명':'CORE조립','작업반명':'A','품번':'C1','날짜':'2026-12-02','지시량':7,'실적량':0}
+        rows = app.compare_work_orders(plan,mes,today='2026-12-02').set_index('날짜')
+        self.assertEqual(rows.loc[pd.Timestamp('2026-11-30'),'판정'], '작업지시일치')
 
     def test_exclusions_follow_unchanged_result_and_restore(self):
         plan = pd.DataFrame([{'공정':'CORE','작업장명':'CORE조립','작업반명':'A','품번':'C1','날짜':'2026-11-25','구분':'계획','수량':5}])

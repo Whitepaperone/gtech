@@ -350,8 +350,7 @@ def compare_work_orders(
     # 전월부터 어제까지의 MES 작업지시를 오늘 미달과 비교한다.
     # 오늘 미달은 오늘 계획이 반영되기 전의 누적값이므로 오늘 날짜의
     # 작업지시/실적은 여기 합계에 넣지 않는다.
-    # MES 실적에는 오늘 뒤늦게 등록한 값이 섞일 수 있으므로 실적이 있으면
-    # 수량에서 차감해 자동 판정하지 않고 수동 확인 대상으로 남긴다.
+    # 전월부터 기준일 전날까지의 작업지시 잔량을 기준일 미달과 비교한다.
     # 전월 작업지시와 이번 달 신규 작업지시가 함께 남아 있는 경우도
     # 현재 미달 한 번으로 판단할 수 있다.
     outstanding_totals = {}
@@ -439,16 +438,16 @@ def compare_work_orders(
             and work_qty != 0
             and has_current_shortage
         )
-        has_mes_actual_to_review = (
-            is_past_mes_only
-            and outstanding is not None
-            and abs(outstanding[1]) >= 1e-9
-        )
         today_shortage_matches = (
             is_past_mes_only
             and outstanding is not None
-            and not has_mes_actual_to_review
-            and abs(outstanding[0] - shortage_qty) < 1e-9
+            and abs(outstanding[0] - outstanding[1] - shortage_qty) < 1e-9
+        )
+        has_mes_actual_to_review = (
+            is_past_mes_only
+            and outstanding is not None
+            and not today_shortage_matches
+            and abs(outstanding[1]) >= 1e-9
         )
 
         # 1차는 미달/실적을 보지 않고 계획과 MES 작업지시만 비교한다.
@@ -473,7 +472,7 @@ def compare_work_orders(
             detail = "MES 실적 등록시점 수동 확인 필요"
         elif today_shortage_matches:
             judge = "작업지시일치"
-            detail = "전월~어제 작업지시 합계가 오늘 미달과 일치"
+            detail = "전월~기준일 전날 작업지시 잔량이 기준일 미달과 일치"
         elif first_judge == "작업지시일치" and not should_be_gone:
             judge = first_judge
             detail = ""
