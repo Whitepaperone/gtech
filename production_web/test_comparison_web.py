@@ -96,19 +96,20 @@ class ComparisonWebTests(unittest.TestCase):
         self.assertEqual(actuals.latest_plan('TANK')['sheet'], 'TANK')
         self.assertEqual(actuals.latest_plan('완성')['sheet'], '완성')
 
-    def test_prior_month_orders_match_only_within_shortage_window(self):
+    def test_old_orders_are_included_in_shortage_comparison(self):
         plan = pd.DataFrame([{'공정':'CORE','작업장명':'CORE조립','작업반명':'A','품번':'C1','날짜':'2026-12-02','구분':'미달','수량':5}])
         mes = pd.DataFrame([{'공정':'CORE','작업장명':'CORE조립','작업반명':'A','품번':'C1','날짜':day,'지시량':qty,'실적량':0} for day,qty in [('2026-10-31',2),('2026-11-30',5)]])
         rows = app.compare_work_orders(plan,mes,today='2026-12-02').set_index('날짜')
-        self.assertEqual(rows.loc[pd.Timestamp('2026-11-30'),'판정'], '작업지시일치')
+        self.assertEqual(rows.loc[pd.Timestamp('2026-11-30'),'판정'], '해당날짜_계획없는데작업지시있음')
         self.assertEqual(rows.loc[pd.Timestamp('2026-10-31'),'판정'], '해당날짜_계획없는데작업지시있음')
         mes.loc[1,'실적량'] = 1
         rows = app.compare_work_orders(plan,mes,today='2026-12-02').set_index('날짜')
         self.assertEqual(rows.loc[pd.Timestamp('2026-11-30'),'판정'], 'MES실적있음_수동확인')
-        mes.loc[1,'지시량'] = 6
+        mes.loc[1,'실적량'] = 2
         rows = app.compare_work_orders(plan,mes,today='2026-12-02').set_index('날짜')
         self.assertEqual(rows.loc[pd.Timestamp('2026-11-30'),'판정'], '작업지시일치')
-        # 기준일 당일과 전월보다 오래된 작지는 잔량 합계에 넣지 않는다.
+        self.assertEqual(rows.loc[pd.Timestamp('2026-10-31'),'판정'], '작업지시일치')
+        # 기준일 당일의 작지는 잔량 합계에 넣지 않는다.
         mes.loc[len(mes)] = {'공정':'CORE','작업장명':'CORE조립','작업반명':'A','품번':'C1','날짜':'2026-12-02','지시량':7,'실적량':0}
         rows = app.compare_work_orders(plan,mes,today='2026-12-02').set_index('날짜')
         self.assertEqual(rows.loc[pd.Timestamp('2026-11-30'),'판정'], '작업지시일치')

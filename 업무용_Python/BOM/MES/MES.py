@@ -347,18 +347,12 @@ def compare_work_orders(
         for row in current_shortages.itertuples(index=False)
     }
 
-    # 전월부터 어제까지의 MES 작업지시를 오늘 미달과 비교한다.
+    # 기준일 전날까지 전체 MES 작업지시 잔량을 기준일 미달과 비교한다.
     # 오늘 미달은 오늘 계획이 반영되기 전의 누적값이므로 오늘 날짜의
     # 작업지시/실적은 여기 합계에 넣지 않는다.
-    # 전월부터 기준일 전날까지의 작업지시 잔량을 기준일 미달과 비교한다.
-    # 전월 작업지시와 이번 달 신규 작업지시가 함께 남아 있는 경우도
-    # 현재 미달 한 번으로 판단할 수 있다.
     outstanding_totals = {}
-    previous_month = base_date.replace(day=1) - pd.offsets.MonthBegin(1)
     if shortage_map and not mes.empty:
-        through_yesterday = mes[
-            (mes["날짜"] >= previous_month) & (mes["날짜"] < base_date)
-        ]
+        through_yesterday = mes[mes["날짜"] < base_date]
         totals = through_yesterday.groupby("품번", as_index=False).agg(
             지시량=("지시량", "sum"), 실적량=("실적량", "sum")
         )
@@ -433,7 +427,7 @@ def compare_work_orders(
         )
         outstanding = outstanding_totals.get(row.품번)
         is_past_mes_only = (
-            previous_month <= row.날짜 < base_date
+            row.날짜 < base_date
             and plan_qty == 0
             and work_qty != 0
             and has_current_shortage
@@ -472,7 +466,7 @@ def compare_work_orders(
             detail = "MES 실적 등록시점 수동 확인 필요"
         elif today_shortage_matches:
             judge = "작업지시일치"
-            detail = "전월~기준일 전날 작업지시 잔량이 기준일 미달과 일치"
+            detail = "기준일 전날까지 작업지시 잔량이 기준일 미달과 일치"
         elif first_judge == "작업지시일치" and not should_be_gone:
             judge = first_judge
             detail = ""
