@@ -45,17 +45,13 @@ CORE·TANK·완성 품번 열은 헤더에서 자동 인식합니다. 필요하�
 
 작업지시 비교의 `시트 기준 예상 미달`은 월 1일 시작 미달에 기준일 전날까지의 행별 시트 계획을 더하고 시트 실적을 뺍니다. 시트 시작 미달이 빈칸이면 계산하지 않고, 계획·실적의 빈 셀은 0으로 봅니다. 기간 내 날짜의 계획 또는 실적 열이 없으면 계산하지 않습니다. 같은 공통계획으로 저장한 최신 비교 결과가 있으면 해당 품번·날짜별 시트 계획과 MES 작지 차이를 표시합니다. MES의 조회 기간과 종료 작지 제외 여부는 직접 확인해야 하며 공용 품번의 차이를 완성품별로 자동 배분하지 않습니다. 추출 규칙에서 제외된 행, 빈 품번과 병합 셀도 확인하세요. 기존 공통계획은 0인 미달 여부를 보존하지 않았으므로 엑셀을 다시 등록해야 합니다.
 
-CORE·TANK·완성 열이 연속되어 있다면 공통 `app_config.json`의 `plan_extraction.MES.sheets`에서 시트별 시작 열을 지정할 수 있습니다. 이 설정은 MES 공통 추출과 웹 조회에 적용됩니다. 예시 열은 실제 파일에 맞게 바꾸고 설정 변경 후 서버를 다시 시작하세요. 기존 웹 `part_columns` 개별 설정이 있으면 해당 개별 열이 우선합니다.
+CORE·TANK·완성 열이 연속되어 있다면 공통 `app_config.json`의 `plan_sheets`에서 시트별 시작 열을 지정할 수 있습니다. 이 설정은 ExtractPlan, MES, MRP와 웹의 공통 추출에 적용됩니다. `part_col`은 재고 등에 쓰는 해당 시트의 대표 품번 열이므로 별도로 유지합니다. 기존 `plan_extraction.MES.sheets`의 시작 열도 공통 설정이 없는 경우 계속 사용됩니다. 웹의 개별 열 설정이 있으면 개별 설정이 우선합니다. 예시 열은 실제 파일에 맞게 바꾸고 서버를 다시 시작하세요.
 
 ```json
-"plan_extraction": {
-  "MES": {
-    "sheets": {
-      "CORE공정(실적)": {"core_start_col": "D"},
-      "TANK공정(실적)": {"core_start_col": "D"},
-      "완성공정(실적)": {"core_start_col": "D"}
-    }
-  }
+"plan_sheets": {
+  "CORE공정(실적)": {"core_start_col": "D", "part_col": "D", "stock_col": "Z", "default_process": "CORE"},
+  "TANK공정(실적)": {"core_start_col": "D", "part_col": "E", "stock_col": "W", "default_process": "TANK"},
+  "완성공정(실적)": {"core_start_col": "D", "part_col": "F", "stock_col": "AF", "default_process": "완성"}
 }
 ```
 

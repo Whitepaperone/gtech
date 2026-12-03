@@ -443,6 +443,17 @@ def get_mes_sheet_columns(ws) -> Dict[str, Optional[int]]:
     return build_header_lookup(ws)
 
 
+def resolve_sheet_extraction_config(sheet_name, config=None, core_start_override=None):
+    """시트 공통 CORE 시작 열을 적용하며 기존 프로그램별 설정도 지원한다."""
+    resolved = dict(config or {})
+    common_start = PLAN_SHEET_CONFIG.get(sheet_name, {}).get('core_start_col')
+    if common_start is not None:
+        resolved['core_start_col'] = common_start
+    if core_start_override is not None:
+        resolved['core_start_col'] = core_start_override
+    return resolved
+
+
 def resolve_part_columns(ws, overrides=None, core_start_col=None):
     """CORE 시작 열과 기존 개별 열 설정을 공통으로 해석한다."""
     from openpyxl.utils import column_index_from_string
@@ -786,9 +797,10 @@ def _extract_plan_sheet(
     progress=None,
     date_columns: Optional[List[Dict]] = None,
     column_overrides: Optional[Dict] = None,
+    core_start_override=None,
 ) -> pd.DataFrame:
     is_mes = mode == "mes"
-    config = config or {}
+    config = resolve_sheet_extraction_config(ws.title, config, core_start_override) if is_mes else (config or {})
     excluded_rows = parse_excluded_rows(config.get("excluded_rows"))
     merged_map = build_merged_map(ws)
     date_cols = date_columns if date_columns is not None else (

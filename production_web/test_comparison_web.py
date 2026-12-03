@@ -49,6 +49,24 @@ class ComparisonWebTests(unittest.TestCase):
         result = ExtractPlan._extract_plan_sheet(ws, mode='mes', config={'default_process':'CORE','core_start_col':'D','preserve_zero_shortages':True}, date_columns=[{'col':7,'date':pd.Timestamp('2026-12-01'),'kind':'미달'}])
         self.assertEqual(result[['CORE품번','TANK품번','완성품번','수량']].iloc[0].tolist(), ['C1','T1','F1',0])
 
+    def test_common_core_column_and_legacy_precedence(self):
+        with patch.dict(ExtractPlan.PLAN_SHEET_CONFIG, {'sheet': {'core_start_col':'D'}}, clear=True):
+            self.assertEqual(ExtractPlan.resolve_sheet_extraction_config('sheet', {'core_start_col':'B'})['core_start_col'], 'D')
+            self.assertEqual(ExtractPlan.resolve_sheet_extraction_config('sheet', {'core_start_col':'B'}, 'E')['core_start_col'], 'E')
+            self.assertEqual(ExtractPlan.resolve_sheet_extraction_config('legacy', {'core_start_col':'B'})['core_start_col'], 'B')
+
+    def test_standalone_work_order_extraction_uses_common_core_start(self):
+        ws = Workbook().active
+        ws.title = 'CORE공정(실적)'
+        ws.cell(ExtractPlan.HEADER_DATE_ROW, 2, '모델')
+        ws.cell(ExtractPlan.HEADER_DATE_ROW, 7, pd.Timestamp('2026-12-01').to_pydatetime())
+        ws.cell(ExtractPlan.HEADER_KIND_ROW, 7, '계획')
+        for col, value in [(2,'MODEL'),(4,'C1'),(5,'T1'),(6,'F1'),(7,3)]:
+            ws.cell(ExtractPlan.DATA_START_ROW, col, value)
+        with patch.dict(ExtractPlan.PLAN_SHEET_CONFIG, {ws.title:{'core_start_col':'D'}}, clear=True), patch.dict(ExtractPlan.MES_SHEET_CONFIG, {ws.title:{'default_process':'CORE'}}, clear=True), patch.object(ExtractPlan, 'load_calamine_worksheets', return_value={ws.title:ws}):
+            result = ExtractPlan.extract_work_order_file('unused.xlsx')
+        self.assertEqual(result[['CORE품번','TANK품번','완성품번','수량']].iloc[0].tolist(), ['C1','T1','F1',3])
+
     def test_shortage_endpoint_uses_only_comparisons_for_selected_plan(self):
         view = {'shortage_format_version':1, 'dates':{'미달':['2026-01-01'],'계획':['2026-01-01'],'실적':['2026-01-01']},'rows':[{'source_row':35,'part':'C1','core':'C1','finish':'F1','values':{'미달':{'2026-01-01':2},'계획':{'2026-01-01':3},'실적':{'2026-01-01':1}}}]}
         with closing(actuals.connect()) as db, db:

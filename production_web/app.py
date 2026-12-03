@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT.parent / '업무용_Python'))
 from common.WorkCalendar import connect, read_overrides
 from common.CommonUtils import normalize_kind
 from CoreFluxWorkOrder import read_orders, make_flux_totals, write_work_order
-from plan.ExtractPlan import load_calamine_worksheets, build_mes_date_columns, resolve_part_columns, _extract_plan_sheet
+from plan.ExtractPlan import load_calamine_worksheets, build_mes_date_columns, resolve_part_columns, resolve_sheet_extraction_config, _extract_plan_sheet
 from common.LocalPaths import local_path
 from common.AppConstants import MES_SHEET_CONFIG, CONFIG, CONFIG_SOURCE, HEADER_DATE_ROW, HEADER_KIND_ROW, DATA_START_ROW, get_plan_extraction_config
 from openpyxl.utils import get_column_letter, column_index_from_string
@@ -392,9 +392,9 @@ async def core_plan(file: UploadFile = File(...), save: bool = Form(False), plan
                 raise ValueError('같은 날짜와 구분의 열이 중복되어 있습니다. 원본을 확인해 주세요.')
             overrides = view_config.get('part_columns', {})
             extraction_config = {**MES_SHEET_CONFIG.get(sheet, {'default_process': plan_kind}), **get_plan_extraction_config('MES', sheet), 'preserve_zero_shortages': True}
-            if 'core_start_col' in view_config:
-                extraction_config['core_start_col'] = view_config['core_start_col']
-            frame = _extract_plan_sheet(ws, mode='mes', config=extraction_config, date_columns=dates, column_overrides=overrides)
+            start_override = view_config.get('core_start_col')
+            extraction_config = resolve_sheet_extraction_config(sheet, extraction_config, start_override)
+            frame = _extract_plan_sheet(ws, mode='mes', config=extraction_config, date_columns=dates, column_overrides=overrides, core_start_override=start_override)
             columns = resolve_part_columns(ws, overrides, extraction_config.get('core_start_col'))
             extracted = time.perf_counter()
         rows = {}
