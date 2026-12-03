@@ -26,4 +26,5 @@
 .comparison-action-group #compare-basket-count { color:#74877e; font-size:12px }
 #compare-count { text-align:right; margin:12px 0 0 }
 #compare-results .table-wrap { margin-top:6px }
+#compare-body tr.comparison-excluded td { background:#e6e9e7; color:#53635c }
 @media(max-width:760px) { .comparison-date-row { grid-template-columns:1fr } .comparison-toolbar { grid-template-columns:1fr } .comparison-action-group { align-items:flex-start } .comparison-action-row { justify-content:flex-start } .comparison-sort { text-align:left } .comparison-sort .plan-tabs { justify-content:flex-start } }

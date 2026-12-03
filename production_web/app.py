@@ -141,7 +141,7 @@ def comparison_latest():
         rows = db.execute('SELECT id,payload,status,note FROM comparison_items WHERE run_id=? ORDER BY id', (run[0],)).fetchall()
         exclusions = {row[0] for row in db.execute('SELECT fingerprint FROM comparison_exclusions')}
     return {'run': {'id': run[0], 'plan_file': run[1], 'mes_file': run[2], 'base_date': run[3], 'created_at': run[4]},
-            'items': [{'id': row[0], 'data': (item := json.loads(row[1])), 'status': row[2], 'note': row[3], 'excluded': comparison_fingerprint(item) in exclusions} for row in rows]}
+            'items': [{'id': row[0], 'data': (item := json.loads(row[1])), 'status': row[2], 'note': row[3], 'fingerprint': (fingerprint := comparison_fingerprint(item)), 'excluded': fingerprint in exclusions} for row in rows]}
 
 
 def comparison_fingerprint(item):
@@ -175,6 +175,17 @@ def comparison_restore(fingerprint: str):
         if not cur.rowcount:
             raise HTTPException(404, '제외 항목을 찾을 수 없습니다.')
     return {'ok': True}
+
+
+@app.delete('/api/comparisons/items/{item_id}/exclusion')
+def comparison_restore_item(item_id: int):
+    with closing(actuals.connect()) as db, db:
+        row = db.execute('SELECT payload FROM comparison_items WHERE id=?', (item_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, '비교 항목을 찾을 수 없습니다.')
+        fingerprint = comparison_fingerprint(json.loads(row[0]))
+        db.execute('DELETE FROM comparison_exclusions WHERE fingerprint=?', (fingerprint,))
+    return {'ok': True, 'fingerprint': fingerprint}
 
 
 class ComparisonStatus(BaseModel):

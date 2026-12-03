@@ -119,6 +119,11 @@ class ComparisonWebTests(unittest.TestCase):
         self.assertTrue(self.client.get('/api/comparisons/latest').json()['items'][0]['excluded'])
         self.assertEqual(self.client.post('/api/comparisons/export', json={'run_id':first['run']['id'],'item_ids':[item['id']]}).status_code,400)
         same = compare(); self.assertTrue(same['items'][0]['excluded'])
+        self.assertEqual(same['items'][0]['fingerprint'], key)
+        restored = self.client.delete(f"/api/comparisons/items/{same['items'][0]['id']}/exclusion")
+        self.assertEqual(restored.status_code, 200)
+        self.assertFalse(self.client.get('/api/comparisons/latest').json()['items'][0]['excluded'])
+        self.client.put(f"/api/comparisons/items/{same['items'][0]['id']}/exclude")
         plan.loc[0,'수량'] = 7
         changed = compare(); self.assertFalse(changed['items'][0]['excluded'])
         self.assertEqual(len(self.client.get('/api/comparisons/exclusions').json()),1)
