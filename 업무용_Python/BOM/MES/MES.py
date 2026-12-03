@@ -21,6 +21,41 @@ from common.CommonUtils import (
 )
 from ExtractPlan import extract_plan_sheet as extract_plan_sheet_from_module
 from ExtractPlan import load_calamine_worksheets
+from plan.ShortageCalculation import calculate_sheet_shortages
+
+
+def compare_sheet_shortages(view, target_date, comparison_items=None):
+    """행별 예상 미달과 공용 품번·일자별 시트 계획/MES 작지 차이를 조회한다."""
+    result = calculate_sheet_shortages(view, target_date)
+    plan_totals = {}
+    sheet_parts = set()
+    for row in view.get('rows', []):
+        part = normalize_part_no(row.get('part', ''))
+        if not part:
+            continue
+        sheet_parts.add(part)
+        for day in result['days']:
+            key = (part, day)
+            plan_totals[key] = plan_totals.get(key, 0.0) + float(row.get('values', {}).get('계획', {}).get(day, 0))
+    mes_totals = {}
+    if comparison_items is not None:
+        for item in comparison_items:
+            part = normalize_part_no(item.get('품번', ''))
+            day = str(item.get('날짜') or '')[:10]
+            if part and day in result['days']:
+                key = (part, day)
+                mes_totals[key] = mes_totals.get(key, 0.0) + float(item.get('작업지시수량') or 0)
+    mismatches = {}
+    for part, day in plan_totals.keys() | mes_totals.keys():
+        if part not in sheet_parts:
+            continue
+        planned = plan_totals.get((part, day), 0.0)
+        ordered = mes_totals.get((part, day), 0.0)
+        if abs(planned - ordered) > 1e-9:
+            mismatches.setdefault(part, []).append({'date': day, 'plan': planned, 'order': ordered})
+    for row in result['rows']:
+        row['mes_differences'] = sorted(mismatches.get(normalize_part_no(row['part']), []), key=lambda x: x['date']) if comparison_items is not None else None
+    return result
 
 
 OUTPUT_FILE = MES_OUTPUT_FILE

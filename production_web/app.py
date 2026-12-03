@@ -22,12 +22,12 @@ sys.path.insert(0, str(ROOT.parent / '업무용_Python'))
 from common.WorkCalendar import connect, read_overrides
 from common.CommonUtils import normalize_kind
 from CoreFluxWorkOrder import read_orders, make_flux_totals, write_work_order
-from plan.ExtractPlan import load_calamine_worksheets, build_mes_date_columns, build_header_lookup, _extract_plan_sheet
+from plan.ExtractPlan import load_calamine_worksheets, build_mes_date_columns, resolve_part_columns, _extract_plan_sheet
 from common.LocalPaths import local_path
-from common.AppConstants import MES_SHEET_CONFIG, CONFIG, CONFIG_SOURCE, HEADER_DATE_ROW, HEADER_KIND_ROW, DATA_START_ROW
+from common.AppConstants import MES_SHEET_CONFIG, CONFIG, CONFIG_SOURCE, HEADER_DATE_ROW, HEADER_KIND_ROW, DATA_START_ROW, get_plan_extraction_config
 from openpyxl.utils import get_column_letter, column_index_from_string
 from BOM.MES.MESBomLookup import read_lookup_db, search_parents, bom_tree
-from BOM.MES.MES import extract_plan_all, extract_mes, compare_work_orders, normalize_part_no
+from BOM.MES.MES import extract_plan_all, extract_mes, compare_work_orders, compare_sheet_shortages, normalize_part_no
 from openpyxl import Workbook
 import pandas as pd
 import actuals
@@ -391,10 +391,11 @@ async def core_plan(file: UploadFile = File(...), save: bool = Form(False), plan
             if len(date_keys) != len(set(date_keys)):
                 raise ValueError('같은 날짜와 구분의 열이 중복되어 있습니다. 원본을 확인해 주세요.')
             overrides = view_config.get('part_columns', {})
-            frame = _extract_plan_sheet(ws, mode='mes', config=MES_SHEET_CONFIG.get(sheet, {'default_process': plan_kind}), date_columns=dates, column_overrides=overrides)
-            columns = build_header_lookup(ws)
-            for key, value in overrides.items():
-                columns[key] = int(value) if str(value).strip().isdigit() else column_index_from_string(str(value).strip().upper())
+            extraction_config = {**MES_SHEET_CONFIG.get(sheet, {'default_process': plan_kind}), **get_plan_extraction_config('MES', sheet), 'preserve_zero_shortages': True}
+            if 'core_start_col' in view_config:
+                extraction_config['core_start_col'] = view_config['core_start_col']
+            frame = _extract_plan_sheet(ws, mode='mes', config=extraction_config, date_columns=dates, column_overrides=overrides)
+            columns = resolve_part_columns(ws, overrides, extraction_config.get('core_start_col'))
             extracted = time.perf_counter()
         rows = {}
         for record in frame.to_dict('records'):
@@ -405,12 +406,12 @@ async def core_plan(file: UploadFile = File(...), save: bool = Form(False), plan
             day = record['날짜'].strftime('%Y-%m-%d')
             row['values'][record['구분']][day] = record['수량']
         result = {'sheet': sheet, 'plan_kind': plan_kind, 'dates': {kind: sorted({d['date'].strftime('%Y-%m-%d') for d in dates if d['kind'] == kind}) for kind in ('계획', '실적', '미달')},
-                'rows': list(rows.values()), 'load_seconds': round(loaded - started, 2),
+                'rows': list(rows.values()), 'shortage_format_version': 1, 'load_seconds': round(loaded - started, 2),
                 'extract_seconds': round(extracted - loaded, 2),
                 'settings': {'source': CONFIG_SOURCE or '기본값 (설정 파일 없음)', 'header_date_row': HEADER_DATE_ROW,
                              'header_kind_row': HEADER_KIND_ROW, 'data_start_row': DATA_START_ROW,
                              'columns': {key: get_column_letter(columns[key]) if columns.get(key) else None for key in ('core_part_col', 'tank_part_col', 'finish_part_col')},
-                             'overrides': list(overrides)}}
+                             'overrides': list(overrides) or (['core_part_col', 'tank_part_col', 'finish_part_col'] if extraction_config.get('core_start_col') is not None else [])}}
         if save:
             version_id = actuals.save_plan(file.filename, actuals.digest(contents), result)
             result['version'] = {'id': version_id, 'filename': Path(file.filename).name}
@@ -431,6 +432,32 @@ async def shared_plan_view(plan_id: int, plan_kind: str = 'CORE'):
     if plan_kind not in views:
         raise HTTPException(404, '저장된 공정을 찾을 수 없습니다.')
     return views[plan_kind]
+
+
+@app.get('/api/shared-plans/{plan_id}/shortages')
+def shared_plan_shortages(plan_id: int, target_date: date, plan_kind: str = 'CORE'):
+    if target_date > date.today():
+        raise HTTPException(400, '어제까지의 실적을 기준으로 오늘 또는 이전 날짜만 조회할 수 있습니다.')
+    with closing(actuals.connect()) as db:
+        saved = db.execute('SELECT views FROM shared_plan_files WHERE id=?', (plan_id,)).fetchone()
+        suffix = f' (공통계획 #{plan_id})'
+        run = db.execute('SELECT id, plan_file, mes_file, base_date FROM comparison_runs WHERE substr(plan_file, -length(?)) = ? ORDER BY id DESC LIMIT 1', (suffix, suffix)).fetchone()
+        items = db.execute('SELECT payload FROM comparison_items WHERE run_id=?', (run[0],)).fetchall() if run else []
+    if not saved:
+        raise HTTPException(404, '저장된 생산계획을 찾을 수 없습니다.')
+    view = json.loads(saved[0]).get(plan_kind)
+    if not view:
+        raise HTTPException(404, '저장된 공정을 찾을 수 없습니다.')
+    if view.get('shortage_format_version') != 1:
+        raise HTTPException(400, '0인 미달 확인을 위해 생산계획 엑셀을 다시 등록해 주세요.')
+    same_plan = bool(run)
+    try:
+        result = compare_sheet_shortages(view, target_date, [json.loads(row[0]) for row in items] if same_plan else None)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    result['mes_run'] = {'id': run[0], 'file': run[2], 'base_date': run[3]} if same_plan else None
+    result['plan_kind'] = plan_kind
+    return result
 
 
 @app.get('/api/core-plan/latest')

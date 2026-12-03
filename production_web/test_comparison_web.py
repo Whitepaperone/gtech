@@ -1,5 +1,7 @@
 import tempfile
 import io
+import json
+from contextlib import closing
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -9,10 +11,58 @@ from fastapi.testclient import TestClient
 import actuals
 import app
 from openpyxl import load_workbook
+from openpyxl import Workbook
 from plan.ExtractPlan import map_workcenter_and_team
+from plan import ExtractPlan
+from plan.ShortageCalculation import calculate_sheet_shortages
 
 
 class ComparisonWebTests(unittest.TestCase):
+    def test_shortages_use_first_day_baseline_and_exclude_target_day(self):
+        view = {'dates': {'미달':['2026-12-01','2026-12-03'], '계획':['2026-12-01','2026-12-02','2026-12-03'], '실적':['2026-12-01','2026-12-02','2026-12-03']}, 'rows': [
+            {'source_row':35,'part':'C1','core':'C1','tank':'T1','finish':'F1','values':{'미달':{'2026-12-01':2,'2026-12-03':4},'계획':{'2026-12-01':3,'2026-12-02':1,'2026-12-03':100},'실적':{'2026-12-01':1,'2026-12-02':1}}},
+            {'source_row':36,'part':'C1','core':'C1','tank':'T2','finish':'F2','values':{'미달':{'2026-12-01':0},'계획':{'2026-12-01':2},'실적':{'2026-12-01':1}}},
+            {'source_row':37,'part':'C2','values':{'미달':{},'계획':{},'실적':{}}},
+        ]}
+        result = calculate_sheet_shortages(view, '2026-12-03')
+        self.assertEqual(result['rows'][0]['estimated'], 4)
+        self.assertEqual(result['rows'][0]['difference'], 0)
+        self.assertEqual(result['rows'][1]['estimated'], 1)
+        self.assertIsNone(result['rows'][2]['estimated'])
+        result = app.compare_sheet_shortages(view, '2026-12-03', [{'품번':'C1','날짜':'2026-12-01','작업지시수량':4}, {'품번':'C1','날짜':'2026-12-02','작업지시수량':1}])
+        self.assertEqual(result['rows'][0]['mes_differences'], [{'date':'2026-12-01','plan':5.0,'order':4.0}])
+        self.assertEqual(result['rows'][1]['mes_differences'], result['rows'][0]['mes_differences'])
+        view['dates']['실적'].remove('2026-12-02')
+        result = calculate_sheet_shortages(view, '2026-12-03')
+        self.assertEqual(result['missing_dates'], ['2026-12-02'])
+        self.assertIsNone(result['rows'][0]['estimated'])
+
+    def test_core_start_column_and_zero_shortage_are_extracted(self):
+        ws = Workbook().active
+        ws.title = 'CORE공정(실적)'
+        ws.cell(ExtractPlan.HEADER_DATE_ROW, 2, '모델')
+        ws.cell(ExtractPlan.HEADER_DATE_ROW, 7, pd.Timestamp('2026-12-01').to_pydatetime())
+        ws.cell(ExtractPlan.HEADER_KIND_ROW, 7, '미달')
+        row = ExtractPlan.DATA_START_ROW
+        for col, value in [(2,'MODEL'),(4,'C1'),(5,'T1'),(6,'F1'),(7,0)]:
+            ws.cell(row, col, value)
+        result = ExtractPlan._extract_plan_sheet(ws, mode='mes', config={'default_process':'CORE','core_start_col':'D','preserve_zero_shortages':True}, date_columns=[{'col':7,'date':pd.Timestamp('2026-12-01'),'kind':'미달'}])
+        self.assertEqual(result[['CORE품번','TANK품번','완성품번','수량']].iloc[0].tolist(), ['C1','T1','F1',0])
+
+    def test_shortage_endpoint_uses_only_comparisons_for_selected_plan(self):
+        view = {'shortage_format_version':1, 'dates':{'미달':['2026-01-01'],'계획':['2026-01-01'],'실적':['2026-01-01']},'rows':[{'source_row':35,'part':'C1','core':'C1','finish':'F1','values':{'미달':{'2026-01-01':2},'계획':{'2026-01-01':3},'실적':{'2026-01-01':1}}}]}
+        with closing(actuals.connect()) as db, db:
+            plan_id = db.execute('INSERT INTO shared_plan_files(filename,file_hash,views,normalized) VALUES (?,?,?,?)', ('plan.xlsx','hash',json.dumps({'CORE':view}), '[]')).lastrowid
+            run_id = db.execute('INSERT INTO comparison_runs(plan_file,mes_file,base_date) VALUES (?,?,?)', (f'plan.xlsx (공통계획 #{plan_id})','mes.xlsx','2026-01-02')).lastrowid
+            db.execute('INSERT INTO comparison_items(run_id,payload) VALUES (?,?)', (run_id,json.dumps({'품번':'C1','날짜':'2026-01-01','작업지시수량':2})))
+            db.execute('INSERT INTO comparison_runs(plan_file,mes_file,base_date) VALUES (?,?,?)', ('other.xlsx (공통계획 #999)','other.xlsx','2026-01-02'))
+        response = self.client.get(f'/api/shared-plans/{plan_id}/shortages', params={'target_date':'2026-01-02','plan_kind':'CORE'})
+        self.assertEqual(response.status_code, 200, response.text)
+        result = response.json()
+        self.assertEqual(result['mes_run']['id'], run_id)
+        self.assertEqual(result['rows'][0]['estimated'], 4)
+        self.assertEqual(result['rows'][0]['mes_differences'][0]['order'], 2)
+
     def test_accessory_team_in_comparison(self):
         self.assertEqual(map_workcenter_and_team('액세사리 & HEAT SCREEN'), ('출하-액세사리','출하-액세사리'))
         plan = pd.DataFrame([{'공정':'완성','작업장명':'출하-액세사리','작업반명':'출하-액세사리','품번':'A1','날짜':'2026-11-25','구분':'계획','수량':5}])

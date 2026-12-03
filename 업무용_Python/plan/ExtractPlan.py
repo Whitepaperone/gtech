@@ -443,6 +443,31 @@ def get_mes_sheet_columns(ws) -> Dict[str, Optional[int]]:
     return build_header_lookup(ws)
 
 
+def resolve_part_columns(ws, overrides=None, core_start_col=None):
+    """CORE 시작 열과 기존 개별 열 설정을 공통으로 해석한다."""
+    from openpyxl.utils import column_index_from_string
+    columns = get_mes_sheet_columns(ws)
+    overrides = dict(overrides or {})
+    if core_start_col is not None:
+        try:
+            start = int(core_start_col) if str(core_start_col).strip().isdigit() else column_index_from_string(str(core_start_col).strip().upper())
+        except (TypeError, ValueError):
+            raise ValueError(f'잘못된 CORE 시작 열: {core_start_col}') from None
+        for offset, key in enumerate(('core_part_col', 'tank_part_col', 'finish_part_col')):
+            overrides.setdefault(key, start + offset)
+    for key, value in overrides.items():
+        if key not in ('core_part_col', 'tank_part_col', 'finish_part_col'):
+            raise ValueError(f'지원하지 않는 품번 열 설정: {key}')
+        try:
+            col = int(value) if str(value).strip().isdigit() else column_index_from_string(str(value).strip().upper())
+        except (TypeError, ValueError):
+            raise ValueError(f'잘못된 품번 열 설정: {key}={value}') from None
+        if not 1 <= col < (find_date_start_col(ws) or ws.max_column + 1):
+            raise ValueError(f'품번 열은 날짜 열보다 앞에 있어야 합니다: {key}={value}')
+        columns[key] = col
+    return columns
+
+
 def is_red_font_cell(ws, row: int, col: int) -> bool:
     cell = ws.cell(row, col)
     color = getattr(cell.font, "color", None)
@@ -773,18 +798,7 @@ def _extract_plan_sheet(
     if not date_cols:
         raise RuntimeError(f"{ws.title}: 날짜/구분 컬럼을 찾지 못했습니다.")
 
-    cols = get_mes_sheet_columns(ws) if is_mes else get_sheet_columns(ws)
-    for key, value in (column_overrides or {}).items():
-        if key not in ('core_part_col', 'tank_part_col', 'finish_part_col'):
-            raise ValueError(f'지원하지 않는 품번 열 설정: {key}')
-        from openpyxl.utils import column_index_from_string
-        try:
-            col = int(value) if str(value).strip().isdigit() else column_index_from_string(str(value).strip().upper())
-        except (TypeError, ValueError):
-            raise ValueError(f'잘못된 품번 열 설정: {key}={value}') from None
-        if not 1 <= col < (find_date_start_col(ws) or ws.max_column + 1):
-            raise ValueError(f'품번 열은 날짜 열보다 앞에 있어야 합니다: {key}={value}')
-        cols[key] = col
+    cols = resolve_part_columns(ws, column_overrides, config.get('core_start_col')) if is_mes else get_sheet_columns(ws)
     records = []
     current_model = ""
     accessory_mode = False
@@ -912,13 +926,16 @@ def _extract_plan_sheet(
             if qty is None or qty == "":
                 continue
 
+            if is_mes and dc['kind'] == '미달' and config.get('preserve_zero_shortages') and pd.isna(pd.to_numeric(qty, errors='coerce')):
+                continue
+
             qty_num = safe_float(qty)
             keep_today_zero_shortage = (
                 is_mes
                 and dc["kind"] == "미달"
                 and dc["date"] == pd.Timestamp.today().normalize()
             )
-            if qty_num == 0 and not keep_today_zero_shortage:
+            if qty_num == 0 and not keep_today_zero_shortage and not (is_mes and dc['kind'] == '미달' and config.get('preserve_zero_shortages')):
                 continue
 
             # 재고 읽기 (행 단위)

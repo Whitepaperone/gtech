@@ -41,4 +41,7 @@
 .comparison-flow-table table { width:100%; border-collapse:collapse }
 .comparison-flow-table th,.comparison-flow-table td { padding:8px; text-align:left; border-bottom:1px solid #dbe5dc; white-space:nowrap }
 .comparison-flow-table tr.comparison-excluded td { background:#e6e9e7; color:#53635c }
+.shortage-controls { display:flex; flex-wrap:wrap; align-items:end; gap:12px }
+.shortage-controls .field { margin:8px 0; min-width:150px; flex:1 }
+.shortage-controls button { margin:8px 0 }
 @media(max-width:760px) { .comparison-date-row { grid-template-columns:1fr } .comparison-toolbar { grid-template-columns:1fr } .comparison-action-group { align-items:flex-start } .comparison-action-row { justify-content:flex-start } .comparison-sort { text-align:left } .comparison-sort .plan-tabs { justify-content:flex-start } }
