@@ -114,6 +114,23 @@ class ComparisonWebTests(unittest.TestCase):
         rows = app.compare_work_orders(plan,mes,today='2026-12-02').set_index('날짜')
         self.assertEqual(rows.loc[pd.Timestamp('2026-11-30'),'판정'], '작업지시일치')
 
+    def test_comparison_saves_shortage_presence_and_mes_date_range(self):
+        plan = pd.DataFrame([
+            {'공정':'CORE','작업장명':'CORE','작업반명':'A','품번':'C1','날짜':'2026-12-02','구분':'미달','수량':0},
+            {'공정':'CORE','작업장명':'CORE','작업반명':'A','품번':'C1','날짜':'2026-12-03','구분':'계획','수량':3},
+            {'공정':'CORE','작업장명':'CORE','작업반명':'A','품번':'C2','날짜':'2026-12-03','구분':'계획','수량':1},
+        ])
+        mes = pd.DataFrame([{'공정':'CORE','작업장명':'CORE','작업반명':'A','품번':'C1','날짜':day,'지시량':1,'실적량':0} for day in ('2026-10-01','2026-11-30')])
+        with patch.object(app, 'extract_plan_all', return_value=plan), patch.object(app, 'extract_mes', return_value=mes):
+            response = self.client.post('/api/comparisons', data={'base_date':'2026-12-02'}, files={'plan_file':('plan.xlsx',b'dummy'), 'mes_file':('mes.xlsx',b'dummy')})
+        self.assertEqual(response.status_code, 200, response.text)
+        items = self.client.get('/api/comparisons/latest').json()['items']
+        c1 = next(item['data'] for item in items if item['data']['품번'] == 'C1')
+        c2 = next(item['data'] for item in items if item['data']['품번'] == 'C2')
+        self.assertTrue(c1['기준일미달있음'])
+        self.assertFalse(c2['기준일미달있음'])
+        self.assertEqual((c1['MES파일최초일'],c1['MES파일최종일']), ('2026-10-01','2026-11-30'))
+
     def test_exclusions_follow_unchanged_result_and_restore(self):
         plan = pd.DataFrame([{'공정':'CORE','작업장명':'CORE조립','작업반명':'A','품번':'C1','날짜':'2026-11-25','구분':'계획','수량':5}])
         mes = pd.DataFrame(columns=['공정','작업장명','작업반명','품번','날짜','지시량','실적량'])

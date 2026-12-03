@@ -27,4 +27,18 @@
 #compare-count { text-align:right; margin:12px 0 0 }
 #compare-results .table-wrap { margin-top:6px }
 #compare-body tr.comparison-excluded td { background:#e6e9e7; color:#53635c }
+.comparison-summary { display:grid; grid-template-columns:repeat(auto-fit,minmax(120px,1fr)); gap:8px; margin:16px 0 4px }
+.comparison-summary-card { display:flex; flex-direction:column; align-items:flex-start; gap:5px; padding:12px; border:1px solid #dbe5dc; border-radius:8px; background:#f8fbf8; color:#294b3b; cursor:pointer; text-align:left }
+.comparison-summary-card strong { font-size:19px }
+.comparison-summary-card.active { background:#285c48; border-color:#285c48; color:white }
+.comparison-help { color:#64776a; font-size:13px }
+.comparison-part-flow { padding:0; border:0; background:none; color:#225d43; text-decoration:underline; cursor:pointer; font:inherit }
+.comparison-flow { margin:16px 0; padding:16px; border:1px solid #cbded3; border-radius:8px; background:#f8fbf8 }
+.comparison-flow-heading { display:flex; justify-content:space-between; align-items:center; gap:12px }
+.comparison-flow-heading h4 { margin:0 }
+.comparison-flow h5 { margin:16px 0 4px }
+.comparison-flow-table { overflow:auto; margin-top:8px }
+.comparison-flow-table table { width:100%; border-collapse:collapse }
+.comparison-flow-table th,.comparison-flow-table td { padding:8px; text-align:left; border-bottom:1px solid #dbe5dc; white-space:nowrap }
+.comparison-flow-table tr.comparison-excluded td { background:#e6e9e7; color:#53635c }
 @media(max-width:760px) { .comparison-date-row { grid-template-columns:1fr } .comparison-toolbar { grid-template-columns:1fr } .comparison-action-group { align-items:flex-start } .comparison-action-row { justify-content:flex-start } .comparison-sort { text-align:left } .comparison-sort .plan-tabs { justify-content:flex-start } }

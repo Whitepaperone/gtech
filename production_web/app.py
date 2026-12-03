@@ -110,6 +110,11 @@ async def compare_upload(mes_file: UploadFile = File(...), base_date: date = For
                 raise ValueError('추출된 생산계획이 없습니다. 시트와 추출 설정을 확인하세요.')
             result = compare_work_orders(plan, mes, today=base_date)
         records = json.loads(result.to_json(orient='records', date_format='iso', force_ascii=False))
+        plan_dates = pd.to_datetime(plan['날짜'], errors='coerce').dt.normalize()
+        shortage_parts = set(plan.loc[(plan['구분'].fillna('').astype(str).str.strip() == '미달') & (plan_dates == pd.Timestamp(base_date)), '품번'].apply(normalize_part_no))
+        mes_dates = pd.to_datetime(mes['날짜'], errors='coerce').dropna() if not mes.empty else pd.Series(dtype='datetime64[ns]')
+        mes_first = mes_dates.min().strftime('%Y-%m-%d') if not mes_dates.empty else None
+        mes_last = mes_dates.max().strftime('%Y-%m-%d') if not mes_dates.empty else None
         plan_keys = plan[plan['구분'].fillna('').astype(str).str.strip() == '계획'].copy()
         plan_keys['품번'] = plan_keys['품번'].apply(normalize_part_no)
         plan_keys['날짜'] = pd.to_datetime(plan_keys['날짜'], errors='coerce').dt.strftime('%Y-%m-%d')
@@ -117,6 +122,9 @@ async def compare_upload(mes_file: UploadFile = File(...), base_date: date = For
         for row in plan_keys.to_dict('records'):
             routes[(row['품번'], row['날짜'])].add(tuple('' if pd.isna(row.get(k)) else str(row.get(k)).strip() for k in ('작업장명', '작업반명')))
         for record in records:
+            record['기준일미달있음'] = record['품번'] in shortage_parts
+            record['MES파일최초일'] = mes_first
+            record['MES파일최종일'] = mes_last
             key = (record['품번'], str(record.get('날짜') or '')[:10])
             choices = routes.get(key, set())
             record['작업장반확인'] = len(choices) == 1 and all(next(iter(choices)))
