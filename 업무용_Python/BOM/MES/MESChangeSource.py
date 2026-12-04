@@ -15,7 +15,7 @@ import re
 from types import SimpleNamespace
 import uuid
 
-from MESBomModel import (FINISH, MATERIAL, ISSUE_WAREHOUSES, build_project, configure_node, normalized_name, source_items)
+from MESBomModel import (ACCESSORY, FINISH, MATERIAL, ISSUE_WAREHOUSES, build_project, configure_node, normalized_name, source_items)
 
 
 def read_change_models(path, sheet=None):
@@ -251,6 +251,8 @@ def build_change_project(path, db, sheet=None):
                     candidates = [n for n in project.nodes if n.part == node.part
                                   and (parent is None or n.parent == parent.id)]
                     if len(candidates) == 1:
+                        if node.stage == ACCESSORY:
+                            project.make_accessory_root(candidates[0].id)
                         mapped[node.id] = candidates[0]
                         progressed = True
                     elif node.source_path in added_paths and (node.parent is None or parent is not None):

@@ -302,7 +302,7 @@ class Project:
         else:
             node = Node(**entry['node'])
             node.id = uuid.uuid4().hex
-            if node.stage == ACCESSORY and not parent_id:
+            if node.stage == ACCESSORY:
                 node.parent = None
             else:
                 parent = self.get(parent_id) if parent_id else self.primary_root()

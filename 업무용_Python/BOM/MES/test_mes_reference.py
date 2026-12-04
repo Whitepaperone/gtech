@@ -396,6 +396,42 @@ class ReferenceTests(unittest.TestCase):
         return build_project([item('HA000020A'), item('HA000020A > AB000004A', 2),
                               item('HA000020A > AB000004A > AB000005A', 3)], self.db)
 
+    def test_changed_reference_material_to_accessory_becomes_separate_root(self):
+        path = self.action_list()
+        from openpyxl import load_workbook
+        wb = load_workbook(path)
+        ws = wb.active
+        ws.cell(5, 1, 'C')
+        ws.cell(5, 7, 'AB000004A')
+        ws.cell(5, 8, 2)
+        ws.cell(5, 9, 'ACCESSORY SET')
+        ws.insert_rows(6)
+        for col, value in enumerate(['A', '', '', '', '', 3, 'AB000005A', 3, 'ACCESSORY PART'], 1):
+            ws.cell(6, col, value)
+        wb.save(path)
+        wb.close()
+        project = build_change_project(path, self.db)
+        accessory = next(n for n in project.nodes if n.part == 'AB000004A')
+        self.assertEqual(accessory.stage, ACCESSORY)
+        self.assertIsNone(accessory.parent)
+        self.assertEqual(accessory.route, ACCESSORY)
+        self.assertEqual(accessory.receipt, '현장창고')
+        child = next(n for n in project.nodes if n.part == 'AB000005A')
+        self.assertEqual(child.parent, accessory.id)
+        self.assertEqual(float(child.quantity), 3)
+        self.assertFalse(any(r[6] == accessory.part for r in output_tables(project, self.db)[1]))
+
+    def test_review_accessory_is_separate_even_when_finish_selected(self):
+        project = self.accessory()
+        accessory = next(n for n in project.nodes if n.stage == ACCESSORY)
+        from dataclasses import asdict
+        record = asdict(accessory)
+        project.delete(accessory.id)
+        project.review.append(dict(id='accessory-review', node=record, active_id=None, decision='미검토'))
+        project.resolve_review('accessory-review', project.primary_root().id)
+        restored = next(n for n in project.nodes if n.stage == ACCESSORY)
+        self.assertIsNone(restored.parent)
+
     def test_accessory_detached_and_movable_without_quantity_expansion(self):
         project = self.accessory()
         accessory = next(n for n in project.nodes if n.stage == ACCESSORY)
