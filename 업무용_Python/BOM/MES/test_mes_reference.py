@@ -65,6 +65,20 @@ class ReferenceTests(unittest.TestCase):
         self.assertEqual(final[-1].quantity, 4)
         self.assertEqual(replacements['IA000011A'], {'IA000021A'})
 
+    def test_unmarked_comparison_with_extra_leading_description_keeps_final_column(self):
+        from openpyxl import load_workbook
+        path = self.changelist()
+        _, before, _, mapping = read_change_models(path)
+        wb = load_workbook(path)
+        ws = wb.active
+        ws.insert_cols(2)
+        ws.cell(3, 2, '비고')
+        wb.save(path)
+        wb.close()
+        _, after, _, replacements = read_change_models(path)
+        self.assertEqual([(i.path, i.quantity) for i in after], [(i.path, i.quantity) for i in before])
+        self.assertEqual(replacements, mapping)
+
     def action_list(self):
         path = self.folder / 'action.xlsx'
         wb = Workbook()
@@ -86,6 +100,38 @@ class ReferenceTests(unittest.TestCase):
         self.assertEqual(items[2].quantity, 5)
         self.assertEqual(items[2].path, 'HA000020A > IA000021A > AB000001A')
         self.assertEqual(mapping['IA000011A'], {'IA000021A'})
+
+    def test_initial_n_column_preserves_erp_and_mes_actions(self):
+        from openpyxl import load_workbook
+        from ChangeListParser import parse_change_list
+        from ERPComparatorChangeList import collect_changed_paths, build_bom_upload_rows
+        from dataclasses import asdict
+        # N 열의 위치와 헤더 유무가 달라도 기존 A/D/C 및 무표시 행을 유지한다.
+        for position, title in [(1, '초도품'), (2, 'N'), (1, '')]:
+            with self.subTest(position=position, title=title):
+                path = self.action_list()
+                erp_before = [asdict(i) for i in parse_change_list(path)]
+                changed_before = collect_changed_paths(path)
+                rows_before = build_bom_upload_rows(parse_change_list(path), changed_before)
+                _, before, _, mapping = read_change_models(path)
+                expected = [(i.path, i.quantity) for i in before]
+                wb = load_workbook(path)
+                ws = wb.active
+                ws.insert_cols(position)
+                ws.cell(2, position, title)
+                for row in range(3, 8):
+                    ws.cell(row, position, 'N')
+                wb.save(path)
+                wb.close()
+                self.assertEqual([asdict(i) for i in parse_change_list(path)], erp_before)
+                self.assertEqual(collect_changed_paths(path), changed_before)
+                self.assertEqual(build_bom_upload_rows(parse_change_list(path), collect_changed_paths(path)), rows_before)
+                _, after, _, replacements = read_change_models(path)
+                self.assertEqual([(i.path, i.quantity) for i in after], expected)
+                self.assertEqual(replacements, mapping)
+                project = build_change_project(path, self.db)
+                self.assertNotIn('AB000002A', [n.part for n in project.nodes])
+                self.assertIn('AB000003A', [n.part for n in project.nodes])
 
     def test_deleted_reference_items_do_not_remain_active_or_unreviewed(self):
         project = build_change_project(self.action_list(), self.db)

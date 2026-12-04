@@ -72,9 +72,14 @@ def normalize_action(value: Any) -> str:
     return text.upper()
 
 
+def action_columns(columns: dict[str, list[int]]) -> list[int]:
+    """품번 앞의 구분 열 후보. N(초도품)은 A/D/C와 별개의 표시다."""
+    first_part_column = min(columns['part_number'])
+    return [column for column in range(1, first_part_column) if column not in columns['level']]
+
+
 def row_action(ws, row_index: int, columns: dict[str, list[int]]) -> str:
-    first_part_column = min(columns["part_number"]) if columns["part_number"] else ws.max_column + 1
-    for column in range(1, first_part_column):
+    for column in action_columns(columns):
         action = normalize_action(ws.cell(row=row_index, column=column).value)
         if action in CHANGE_ACTIONS | ADD_ACTIONS | DELETE_ACTIONS:
             return action

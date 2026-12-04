@@ -22,7 +22,7 @@ def read_change_models(path, sheet=None):
     from openpyxl import load_workbook
     from ChangeListParser import (select_change_list_sheet, collect_header_columns, quantity_column_for_part,
                                   quantity_value, level_number, row_level, row_action, DELETE_ACTIONS,
-                                  CHANGE_ACTIONS, ADD_ACTIONS, normalize_action, resolve_change_part_number)
+                                  CHANGE_ACTIONS, ADD_ACTIONS, action_columns, normalize_action, resolve_change_part_number)
     wb = load_workbook(path, data_only=True)
     try:
         ws, header = select_change_list_sheet(wb, sheet)
@@ -74,15 +74,17 @@ def read_change_models(path, sheet=None):
         stack = {}
         qtycol = quantity_column_for_part(last, None, columns['quantity'], len(parts) - 1)
         left_qtycol = quantity_column_for_part(first, parts[1], columns['quantity'], 0)
+        marker_columns = action_columns(columns)
         marker_layout = (1 not in columns['level'] or any(
-            normalize_action(ws.cell(r, 1).value) in CHANGE_ACTIONS | ADD_ACTIONS | DELETE_ACTIONS
+            row_action(ws, r, columns) or any(normalize_action(ws.cell(r, c).value) == 'N'
+                                             for c in marker_columns)
             for r in range(header + 1, ws.max_row + 1)))
         deleted_paths, deleted_depth = [], None
         left_stack = {0: reference} if reference else {}
         for r in range(header + 1, ws.max_row + 1):
             left = str(ws.cell(r, first).value or '').strip()
             after = str(ws.cell(r, last).value or '').strip()
-            action = normalize_action(ws.cell(r, 1).value) if marker_layout else row_action(ws, r, columns)
+            action = row_action(ws, r, columns)
             level = level_number(row_level(ws, r, columns))
             if level is None:
                 continue
