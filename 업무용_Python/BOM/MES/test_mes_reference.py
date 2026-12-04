@@ -107,6 +107,39 @@ class ReferenceTests(unittest.TestCase):
         self.assertEqual(project.get(added.parent).part, 'IA000021A')
         self.assertEqual(float(added.quantity), 4)
 
+    def tank_regrouping_list(self):
+        path = self.folder / 'tank_regrouping.xlsx'
+        wb = Workbook()
+        ws = wb.active
+        ws.append(['', 'Colling module', 'HA000010A', '', '', '', 'COOLING MODULE', 'HA000020A'])
+        ws.append(['구분', 'Level', 'Part Number', 'Quantity', 'Name', 'Level', 'Part Number', 'Quantity', 'Name'])
+        ws.append(['C', 0, 'HA000010A', 1, 'COOLING MODULE', 0, 'HA000020A', 1, 'COOLING MODULE'])
+        ws.append(['', 1, 'IA000011A', 1, 'RADIATOR ASSY'])
+        ws.append(['D', 2, 'AB000002A', 9, 'OLD PART'])
+        ws.append(['A', '', '', '', '', 2, 'IA000099A', 2, "TANK ASS'Y"])
+        ws.append(['A', '', '', '', '', 3, 'AB000002A', 3, 'RELOCATED PART'])
+        ws.append(['A', '', '', '', '', 3, 'AB000003A', 4, 'NEW PART'])
+        wb.save(path)
+        wb.close()
+        return path
+
+    def test_added_tank_design_assy_flattens_even_with_stored_route(self):
+        self.db['items']['IA000099A'] = dict(part_name="TANK ASS'Y", use_status='사용')
+        self.db['routes'].append(dict(parent_code='IA000099A', route_type='대표경로',
+                                      route_code='용접>Leak Test', use_status='사용', receipt_warehouse='현장창고'))
+        project = build_change_project(self.tank_regrouping_list(), self.db)
+        by_part = {n.part: n for n in project.nodes}
+        self.assertNotIn('IA000099A', by_part)
+        tank = by_part['IA000011A']
+        self.assertFalse(tank.reuse_existing)
+        for part, qty in [('AB000002A', 3), ('AB000003A', 4)]:
+            self.assertEqual(by_part[part].parent, tank.id)
+            self.assertEqual(float(by_part[part].quantity), qty)
+            self.assertFalse(any(r['node']['part'] == part and r['decision'] == '미검토' for r in project.review))
+        self.assertTrue(any(r['node']['part'] == 'AB000002A' and r['decision'] == '삭제(D)' for r in project.review))
+        rows = [r for r in output_tables(project, self.db)[1] if r[0] == tank.part]
+        self.assertEqual({r[6]: r[9] for r in rows}, {'AB000001A': 2, 'AB000002A': 3, 'AB000003A': 4})
+
     def test_explicit_add_with_missing_parent_stays_in_review(self):
         path = self.action_list()
         from openpyxl import load_workbook
@@ -119,6 +152,26 @@ class ReferenceTests(unittest.TestCase):
         project = build_change_project(path, self.db)
         self.assertNotIn('AB000003A', [n.part for n in project.nodes])
         self.assertTrue(any(r['node']['part'] == 'AB000003A' for r in project.review))
+
+    def test_regrouped_tank_children_without_master_or_with_inactive_design_parent(self):
+        path = self.tank_regrouping_list()
+        for status in (None, '미사용'):
+            with self.subTest(status=status):
+                if status:
+                    self.db['items']['IA000099A'] = dict(part_name="TANK ASS'Y", use_status=status)
+                    self.db['routes'] = [dict(parent_code='IA000099A', route_type='대표경로',
+                                             route_code='용접>Leak Test', use_status='사용')]
+                project = build_change_project(path, self.db)
+                self.assertNotIn('IA000099A', [n.part for n in project.nodes])
+                tank = next(n for n in project.nodes if n.part == 'IA000011A')
+                self.assertEqual({n.part: float(n.quantity) for n in project.children(tank.id)},
+                                 {'AB000001A': 2, 'AB000002A': 3, 'AB000003A': 4})
+
+    def test_regrouping_keeps_inactive_child_filtered(self):
+        self.db['items']['AB000003A']['use_status'] = '미사용'
+        project = build_change_project(self.tank_regrouping_list(), self.db)
+        self.assertNotIn('AB000003A', [n.part for n in project.nodes])
+        self.assertIn('AB000002A', [n.part for n in project.nodes])
 
     def test_unchanged_row_ignores_after_cells_and_deleted_parent_subtree(self):
         path = self.action_list()

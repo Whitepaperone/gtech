@@ -409,6 +409,13 @@ def build_project(items, db, names=None):
             candidate = next(iter(db_stages))
             if candidate in (TANK, CORE):
                 stage, note = candidate, 'DB 대표경로로 생산 단계 확인'
+        # 하위가 있는 설계 TANK ASSY는 실제 RADIATOR/CAC 생산 단계가 아니다.
+        # 품목/경로 마스터가 있어도 중간 묶음만 풀고 가까운 생산 상위에 연결한다.
+        design_tank = path != root_path and has_children and any(
+            token in normalized_name(label)
+            for label in (name, names.get(part, '')) for token in ('TANKASSY', 'TANKASSEMBLY'))
+        if design_tank:
+            stage, note = None, '설계 TANK ASSY 생략'
         accessory = any(path[:len(p)] == p for p in accessory_paths)
         reason = item_block_reason(part, db, accessory=accessory)
         if reason:
